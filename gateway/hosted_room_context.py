@@ -89,25 +89,34 @@ def post_completion_wake(
     """Append against the same cursor used to check the budget and any intervening member replies."""
     if latest_seq is None:
         latest_seq = int(_local_authority(store, placement, room_id)["latest_seq"])
-    # ponytail: count only wakes in the tail when the last human message is older than the window.
-    cursor = max(0, latest_seq - hosted_rooms.MAX_LOG_LIMIT)
+    # ponytail: no human in the tail can mean a full log scan; index the last human if that becomes common.
+    end = latest_seq
     wakes = 0
-    while cursor < latest_seq:
-        page = store.hosted_rooms.read_events(placement=placement, room_id=room_id, since_seq=cursor,
-                                              limit=latest_seq - cursor)
-        if page["cursor"] <= cursor:
-            raise hosted_rooms.HostedRoomError("Completion wake budget cursor did not advance.")
-        for event in page["events"]:
-            if covered_by is not None and covered_by(event):
-                return None
-            if event["kind"] == "message.user":
-                if scheduled_post_kind(event["actor"]) is None:
-                    wakes = 0
-                elif event["actor"]["id"] == SCHEDULED_POST_PREFIX + "background-completion":
-                    wakes += 1
-        cursor = page["cursor"]
-    if wakes >= 3:
-        return None
+    while end:
+        start = cursor = max(0, end - hosted_rooms.MAX_LOG_LIMIT)
+        found_human = False
+        window_wakes = 0
+        while cursor < end:  # a byte-limited read may return less than one window
+            page = store.hosted_rooms.read_events(placement=placement, room_id=room_id, since_seq=cursor,
+                                                  limit=end - cursor)
+            if page["cursor"] <= cursor:
+                raise hosted_rooms.HostedRoomError("Completion wake budget cursor did not advance.")
+            for event in page["events"]:
+                if end == latest_seq and covered_by is not None and covered_by(event):
+                    return None
+                if event["kind"] == "message.user":
+                    if scheduled_post_kind(event["actor"]) is None:
+                        found_human = True
+                        window_wakes = 0
+                    elif event["actor"]["id"] == SCHEDULED_POST_PREFIX + "background-completion":
+                        window_wakes += 1
+            cursor = page["cursor"]
+        wakes += window_wakes
+        if wakes >= 3:
+            return None
+        if found_human:
+            break
+        end = start
     return post_scheduled_message(
         store, placement=placement, room_id=room_id, job_id="background-completion",
         job_name="Background job finished (automated)", run_key=run_key,

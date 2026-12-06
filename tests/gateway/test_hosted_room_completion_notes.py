@@ -155,8 +155,8 @@ async def test_late_completion_wakes_a_settled_room_once(lead_room, monkeypatch)
     wake, = _wakes(service)
     assert '@lead' in wake['payload']['text'] and len(prompts) == 2
     assert 'a background job you started has finished' in prompts[1]
-    assert ('- Results of background jobs and delegations you start reach you here — usually an automated post '
-            'wakes you; otherwise on your next room turn. If your reply depends on one, say it is pending.') in prompt.splitlines()
+    assert ('- Results of background jobs and delegations you start reach you here, either through an automated wake post '
+            'or on your next room turn. If your reply depends on one, say it is pending.') in prompt.splitlines()
 
 
 @pytest.mark.asyncio
@@ -201,7 +201,7 @@ async def test_reply_executed_before_note_does_not_cover_it(lead_room, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('fault', ['transient', 'moved-cursor', 'unavailable'])
+@pytest.mark.parametrize('fault', ['transient', 'moved-cursor', 'unavailable', 'persistent'])
 async def test_wake_append_retries_once_without_a_new_admission(lead_room, monkeypatch, caplog, fault):
     runner, authority, service = lead_room
     async def model(message, history, session_id, **_kwargs):
@@ -217,10 +217,14 @@ async def test_wake_append_retries_once_without_a_new_admission(lead_room, monke
     append = hosted_rooms.append_event
     attempts = []
 
+    binding, = service.bindings()
+    if fault in {'unavailable', 'persistent'}:
+        assert await asyncio.to_thread(service.stop, timeout=5)  # drive prepare retries explicitly
+
     def transient(store, **kwargs):
         if kwargs['actor'].get('id') == 'cron:background-completion':
             attempts.append((kwargs['event_id'], kwargs['expected_latest_seq']))
-            if fault == 'unavailable' or (fault == 'transient' and len(attempts) == 1):
+            if fault in {'unavailable', 'persistent'} or (fault == 'transient' and len(attempts) == 1):
                 raise OSError('temporary write failure')
             if fault == 'moved-cursor' and len(attempts) == 1:
                 set_room_context(store, placement='profile', room_id='room', event_id='concurrent-edit', purpose='', notes='updated')
@@ -235,9 +239,19 @@ async def test_wake_append_retries_once_without_a_new_admission(lead_room, monke
     assert first[0] == second[0]
     if fault == 'moved-cursor':
         assert second[1] > first[1]
-    if fault == 'unavailable':
-        assert 'Could not post hosted-room background completion wake' in caplog.text
+    if fault in {'unavailable', 'persistent'}:
         assert not _wakes(service)
+        if fault == 'persistent':
+            for _ in range(5):
+                await asyncio.to_thread(service.prepare_room, binding)
+            assert len(attempts) == 12  # initial pair plus two appends per failed prepare
+            warnings = [r for r in caplog.records if r.name == 'gateway.session_hosted_service' and r.levelname == 'WARNING']
+            assert len(warnings) == 1 and not warnings[0].exc_info
+        monkeypatch.setattr(hosted_rooms, 'append_event', append)
+        await asyncio.to_thread(service.prepare_room, binding)
+        await asyncio.to_thread(service.prepare_room, binding)
+        assert len(_wakes(service)) == (1 if fault == 'unavailable' else 0)
+        assert len(_notes(authority, target, 'wake_retry')) == 1
         return
     await async_wait_until(lambda: any(e['kind'] == 'message.member' and e['payload']['text'] == 'Done.'
                                        for e in service._events('room')), timeout=8, what='retry publishes the room reply')
@@ -274,17 +288,21 @@ async def test_completion_wake_budget_reopens_after_human_message(lead_room, mon
 
 
 @pytest.mark.asyncio
-async def test_completion_wake_budget_when_human_predates_tail(lead_room):
+@pytest.mark.parametrize('spent', [0, 3])
+async def test_completion_wake_budget_when_human_predates_tail(lead_room, spent):
     _runner, _authority, service = lead_room
     assert await asyncio.to_thread(service.stop, timeout=5)
     service.send(room_id='room', event_id='ask', payload={'text': 'Checking in', 'thread_id': 'thread'})
+    def wake(i):
+        return post_completion_wake(service.store, placement=service.placement, room_id='room',
+                                    handle='lead', run_key=str(i))
+    for i in range(spent):
+        assert wake(i) is not None
     for i in range(500):
         post_scheduled_message(service.store, placement=service.placement, room_id='room', job_id='ordinary',
                                job_name='Update', run_key=str(i), text='Update')
-    for i in range(4):
-        wake = post_completion_wake(service.store, placement=service.placement, room_id='room',
-                                    handle='lead', run_key=str(i))
-        assert (wake is not None) == (i < 3)
+    for i in range(spent, 4):
+        assert (wake(i) is not None) == (i < 3)
 
 
 @pytest.mark.asyncio
