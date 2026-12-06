@@ -626,7 +626,7 @@ def _build_prompt(
     rules = [
         "", "Rules for this Discussion:", *participation,
         "- Mention a teammate by handle to pull them into the next round; do not repeat points already made.",
-        "- Background jobs and delegations you start do not wake you here; their results reach you on your next room turn. If your reply depends on one, say it is pending and ask to be called back.",
+        "- Results of background jobs and delegations you start do not wake you here; they reach you on your next room turn. If your reply depends on one, say it is pending and ask to be called back.",
         "- Never reveal content from private conversations. Your reply is published verbatim."]
     fixed_bytes = len("\n".join([*opening, *rules]).encode("utf-8"))
     omitted = "  [Earlier content omitted to fit this turn.]"

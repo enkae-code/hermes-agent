@@ -146,7 +146,7 @@ async def test_late_completion_does_not_restart_a_settled_room(lead_room, monkey
         assert completion.outcome == 'completed'
         assert room_tasks(placement=service.placement, room_id='room') == tasks
         assert tuple(service._events('room')) == events  # Includes message.member.
-    assert ('- Background jobs and delegations you start do not wake you here; their results reach you on your next '
+    assert ('- Results of background jobs and delegations you start do not wake you here; they reach you on your next '
             'room turn. If your reply depends on one, say it is pending and ask to be called back.') in prompt.splitlines()
 
 
