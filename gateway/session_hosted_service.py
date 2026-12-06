@@ -108,8 +108,6 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                                                             member['member_id'], member['profile'])[1] != ref:
                     return True
                 snapshot = self._policy_snapshot(room)
-                if since is not None and snapshot.stopped_through_seq > since:
-                    return True  # a Stop retired the discussion while the wake was deferred
                 if snapshot.events:
                     return False
                 if since is not None and latest - since > MAX_LOG_LIMIT:
@@ -128,18 +126,23 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
 
                 posted = post_completion_wake(self.store, placement=self.placement, room_id=room_id,
                                               handle=member['handle'], run_key=wake.run_key, latest_seq=latest,
+                                              stopped_through_seq=snapshot.stopped_through_seq,
                                               covered_by=None if since is None else covered)
                 if posted:
                     self.wakeup()
                 return True
-            except (OSError, ValueError, PersistenceError):
-                # ponytail: a Stop or same-seat reply before the first successful cursor read is not observed.
-                continue
+            except (OSError, ValueError, PersistenceError) as exc:
+                # ponytail: a same-seat reply before the first successful cursor read is not observed.
+                last_error = exc
         if preparing:
             # ponytail: stop after five failed prepare passes; the durable note survives the hint.
             wake.failures += 1
             if wake.failures >= 5:
-                logging.getLogger(__name__).warning('Dropping hosted-room background completion wake after five failed prepares')
+                # Keep the failing stack, not exception messages or chains that may contain room content.
+                cause = RuntimeError(type(last_error).__name__)
+                logging.getLogger(__name__).warning(
+                    'Dropping hosted-room background completion wake after five failed prepares: room_id=%s',
+                    wake.room_id, exc_info=(type(cause), cause, last_error.__traceback__))
                 return True
         return False
 

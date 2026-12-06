@@ -84,17 +84,17 @@ def set_room_context(
 def post_completion_wake(
     store: Persistence, *, placement: HostedPlacement, room_id: Any, handle: str, run_key: str,
     latest_seq: int | None = None, covered_by: Callable[[Mapping[str, Any]], bool] | None = None,
-    now: float | None = None,
+    stopped_through_seq: int = 0, now: float | None = None,
 ) -> dict[str, Any] | None:
-    """Append against the same cursor used to check the budget and any intervening member replies."""
+    """Append against the same cursor used to check Stop, the budget and intervening member replies."""
     if latest_seq is None:
         latest_seq = int(_local_authority(store, placement, room_id)["latest_seq"])
     # ponytail: no human in the tail can mean a full log scan; index the last human if that becomes common.
     end = latest_seq
     wakes = 0
+    last_human_seq = 0
     while end:
         start = cursor = max(0, end - hosted_rooms.MAX_LOG_LIMIT)
-        found_human = False
         window_wakes = 0
         while cursor < end:  # a byte-limited read may return less than one window
             page = store.hosted_rooms.read_events(placement=placement, room_id=room_id, since_seq=cursor,
@@ -106,7 +106,7 @@ def post_completion_wake(
                     return None
                 if event["kind"] == "message.user":
                     if scheduled_post_kind(event["actor"]) is None:
-                        found_human = True
+                        last_human_seq = event["seq"]
                         window_wakes = 0
                     elif event["actor"]["id"] == SCHEDULED_POST_PREFIX + "background-completion":
                         window_wakes += 1
@@ -114,9 +114,11 @@ def post_completion_wake(
         wakes += window_wakes
         if wakes >= 3:
             return None
-        if found_human:
+        if last_human_seq:
             break
         end = start
+    if stopped_through_seq and stopped_through_seq >= last_human_seq:
+        return None
     return post_scheduled_message(
         store, placement=placement, room_id=room_id, job_id="background-completion",
         job_name="Background job finished (automated)", run_key=run_key,

@@ -201,7 +201,48 @@ async def test_reply_executed_before_note_does_not_cover_it(lead_room, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('fault', ['transient', 'moved-cursor', 'unavailable', 'persistent'])
+@pytest.mark.parametrize('deferred', [False, True], ids=['queued-note', 'deferred-wake'])
+async def test_stop_retires_completion_wake(lead_room, monkeypatch, deferred):
+    runner, authority, service = lead_room
+    queued, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def model(message, history, session_id, **_kwargs):
+        calls.append(message)
+        if len(calls) == 1:
+            rpc, = service.member_rpcs.values()
+            event = _process_event(authority, rpc.ref, _target(runner, authority, rpc.ref), 'stopped_job')
+            assert await runner._deliver_completion_notification('[finished] RESULT_stopped_job', event)
+            queued.set()
+            await release.wait()
+        return _agent_result('Started.', history, session_id)
+
+    monkeypatch.setattr(runner, '_run_agent', model)
+    with monkeypatch.context() as hold:
+        if deferred:
+            hold.setattr(service, '_publish_terminal_tasks', lambda room: False)
+        service.send(room_id='room', event_id='ask', payload={'text': '@lead Start.', 'thread_id': 'thread'})
+        try:
+            await asyncio.wait_for(queued.wait(), timeout=8)
+            rpc, = service.member_rpcs.values()
+            if deferred:
+                release.set()
+                await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=rpc.ref.session_id),
+                                       timeout=8, what='note settled before Stop')
+            await asyncio.to_thread(service.stop_room, 'room', cancel_id='user-stop')
+        finally:
+            release.set()
+    binding, = service.bindings()
+    await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=rpc.ref.session_id),
+                           timeout=8, what='seat admissions settled')
+    await asyncio.to_thread(service.prepare_room, binding)
+    assert len(_notes(authority, _target(runner, authority, rpc.ref), 'stopped_job')) == 1
+    assert not _wakes(service)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', ['transient', 'moved-cursor', 'unavailable', 'persistent', 'stale-cursor'])
 async def test_wake_append_retries_once_without_a_new_admission(lead_room, monkeypatch, caplog, fault):
     runner, authority, service = lead_room
     async def model(message, history, session_id, **_kwargs):
@@ -218,14 +259,15 @@ async def test_wake_append_retries_once_without_a_new_admission(lead_room, monke
     attempts = []
 
     binding, = service.bindings()
-    if fault in {'unavailable', 'persistent'}:
+    drive_prepare = fault in {'unavailable', 'persistent', 'stale-cursor'}
+    if drive_prepare:
         assert await asyncio.to_thread(service.stop, timeout=5)  # drive prepare retries explicitly
 
     def transient(store, **kwargs):
         if kwargs['actor'].get('id') == 'cron:background-completion':
             attempts.append((kwargs['event_id'], kwargs['expected_latest_seq']))
-            if fault in {'unavailable', 'persistent'} or (fault == 'transient' and len(attempts) == 1):
-                raise OSError('temporary write failure')
+            if drive_prepare or (fault == 'transient' and len(attempts) == 1):
+                raise OSError(kwargs['payload']['text'])
             if fault == 'moved-cursor' and len(attempts) == 1:
                 set_room_context(store, placement='profile', room_id='room', event_id='concurrent-edit', purpose='', notes='updated')
         return append(store, **kwargs)
@@ -239,14 +281,21 @@ async def test_wake_append_retries_once_without_a_new_admission(lead_room, monke
     assert first[0] == second[0]
     if fault == 'moved-cursor':
         assert second[1] > first[1]
-    if fault in {'unavailable', 'persistent'}:
+    if drive_prepare:
         assert not _wakes(service)
+        if fault == 'stale-cursor':
+            for i in range(hosted_rooms.MAX_LOG_LIMIT + 1):
+                set_room_context(service.store, placement=service.placement, room_id='room', event_id=f'edit-{i}',
+                                 purpose='', notes=str(i))
         if fault == 'persistent':
             for _ in range(5):
                 await asyncio.to_thread(service.prepare_room, binding)
             assert len(attempts) == 12  # initial pair plus two appends per failed prepare
             warnings = [r for r in caplog.records if r.name == 'gateway.session_hosted_service' and r.levelname == 'WARNING']
-            assert len(warnings) == 1 and not warnings[0].exc_info
+            warning, = warnings
+            assert warning.exc_info and warning.exc_info[2] is not None
+            assert 'room_id=room' in warning.getMessage() and 'OSError' in caplog.text
+            assert '@lead a background job you started has finished' not in caplog.text
         monkeypatch.setattr(hosted_rooms, 'append_event', append)
         await asyncio.to_thread(service.prepare_room, binding)
         await asyncio.to_thread(service.prepare_room, binding)
@@ -266,10 +315,10 @@ async def test_old_stop_does_not_cancel_wake_after_room_read_recovers(lead_room,
         return _agent_result('Started.', history, session_id)
 
     monkeypatch.setattr(runner, '_run_agent', model)
-    await _settle_round(service, '@lead Start the check.')
-    assert await asyncio.to_thread(service.stop, timeout=5)  # drive prepare explicitly
     service.stop_room('room', cancel_id='old-stop')
     assert any(e['kind'] == 'room.stop_requested' for e in service._events('room'))
+    await _settle_round(service, '@lead Start the check.')  # new human message reopens the room
+    assert await asyncio.to_thread(service.stop, timeout=5)  # drive prepare explicitly
     binding, = service.bindings()
     rpc, = service.member_rpcs.values()
     target = _target(runner, authority, rpc.ref)
