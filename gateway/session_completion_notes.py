@@ -20,6 +20,10 @@ closed (exit, /new, a resume or branch switch) keeps its results as notes. An as
 final result has a failed child (``wakes_parent``) is a resume too, bounded: at most
 ``UNATTENDED_WAKE_LIMIT`` failed-result wakes in a row while nobody watches. Only failed delegations
 spend that limit: successful results and process exits, whatever their exit code, are not counted.
+
+A native hosted room member (its restored launch policy is ``bot_room``) keeps an async delegation's
+result or a process exit as a note, viewer or not: its next room turn answers with it, while a
+standalone turn's answer never reaches the room (the room then showed only "(pass)").
 """
 import json
 from functools import partial
@@ -27,6 +31,8 @@ from functools import partial
 # ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit
 # and its watch-pattern notices.
 _NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', 'watch_disabled'})
+# An async delegation's result and a background process's exit: the results a hosted room member keeps as notes.
+_RESUMED_PRODUCERS = frozenset({'async_delegation', 'completion'})
 # A cron result for a local chat (``session_cron.deliver_to_local_chat``) is finished text: a note
 # with or without a viewer, since a turn over it would only spend a model call (#143547 CRON-11).
 # A plugin card (``gateway/plugin_cards.py``) is never a turn either, on a local or a messaging route.
@@ -122,7 +128,7 @@ async def note_if_unviewed(authority, ref, row):
         return None
     from gateway.session_runtime_workers import tracked_write
     hosted_member = False
-    if live is not None and 'local_automation_v1' in row['payload']:
+    if live is not None and 'local_automation_v1' in row['payload'] and _producer(descriptor['identity']) in _RESUMED_PRODUCERS:
         from persistence.core.errors import AuthorityRefusal
         from gateway.session_policy import policy_for_source
         try:  # the server-restored launch policy, never transcript text or a client flag
