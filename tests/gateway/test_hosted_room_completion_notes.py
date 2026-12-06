@@ -1,78 +1,56 @@
-"""Hosted member completions stay notes; ordinary local parents still resume."""
+"""A background result in a native room member's session is a note, never its own turn.
+
+The standalone turn's answer is not a room reply, so the room's queued reply turn then said "(pass)"
+and the answer never reached the room. Ordinary chats keep resuming (test_unviewed_completion_resumes_parent).
+"""
+
+from dataclasses import replace
 
 import pytest
 
 from persistence_assembly import close_stores_under
-from tests.gateway.test_session_end_delegations import (
-    _DELEGATION,
-    _admissions,
-    _deliver,
-    _local,
-    _notes,
-)
+from tests.gateway.test_completion_admission import pending
+from tests.gateway.test_session_end_delegations import _admissions, _local
+from tests.gateway.test_unviewed_completion_notes import _process_event, _target, _turns
+from tests.gateway.test_unviewed_delegation_failure_turn import _notes
+
+
+def _as_room_member(runner, authority, ref):
+    """Give the session the launch policy `session_hosted_rpc._create` freezes for a room member."""
+    live = authority.sessions[ref.session_id]
+    adapter = runner._adapter_for_source(live.source)
+    policy = adapter.policies[live.source.chat_id]
+    adapter.policies[live.source.chat_id] = replace(policy, source='bot_room', platform='bot_room')
 
 
 @pytest.mark.asyncio
-async def test_hosted_completion_between_room_tasks_is_not_an_automation_turn(tmp_path, monkeypatch):
-    """The narrow seam: an authorized hosted policy makes producer output a note, not model input."""
-    from types import SimpleNamespace
-
-    from gateway import session_policy
-
+async def test_room_member_delegation_result_is_a_note_not_a_turn(tmp_path, monkeypatch):
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
     try:
-        # The policy is the server-restored launch policy for this exact session; the producer still
-        # enters through the real automation admission path. This stands in for the native room's
-        # bot_room policy while keeping this test at note_if_unviewed's narrow decision seam.
-        monkeypatch.setattr(session_policy, 'policy_for_source', lambda _runner, _source:
-                            SimpleNamespace(source='bot_room', platform='bot_room'))
-        calls = []
-
-        async def automation_turn(event):
-            calls.append(event.text)
-            return 'AUTOMATION_ANSWER_MUST_NOT_BECOME_ROOM_REPLY'
-
-        runner._handle_message = automation_turn
-        target = await _deliver(runner, authority, ref, _DELEGATION)
+        _as_room_member(runner, authority, ref)
+        route, target = authority.sessions[ref.session_id].route, _target(runner, authority, ref)
+        evt = dict(pending(route, 'deleg_room'), parent_session_id=target)
+        assert await runner._deliver_async_delegation_group([evt]) is True
+        seen = _turns(runner, authority, target, 'deleg_room')
         await authority._drain(ref)
-
-        assert calls == [], 'the completion must not run an autonomous hosted-member turn'
-        assert len(_notes(authority, target)) == 1
-        assert [row['outcome'] for row in _admissions(authority, ref)] == ['completed']
+        assert seen == [], 'a room member must not answer a background result outside a room turn'
+        assert len(_notes(authority, target, 'deleg_room')) == 1
+        assert [r['outcome'] for r in _admissions(authority, ref)] == ['completed']
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
 @pytest.mark.asyncio
-async def test_idle_hosted_completion_is_idempotent_and_ordinary_parent_still_resumes(tmp_path, monkeypatch):
-    """No hosted room task is opened by a result; ordinary CLI resume semantics are unchanged."""
-    from types import SimpleNamespace
-
-    from gateway import session_policy
-
+async def test_room_member_process_result_is_a_note_not_a_turn(tmp_path, monkeypatch):
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
     try:
-        monkeypatch.setattr(session_policy, 'policy_for_source', lambda _runner, _source:
-                            SimpleNamespace(source='bot_room', platform='bot_room'))
-        calls = []
-
-        async def automation_turn(event):
-            calls.append(event.text)
-            return 'ordinary resumed turn'
-
-        runner._handle_message = automation_turn
-        target = await _deliver(runner, authority, ref, _DELEGATION)
+        _as_room_member(runner, authority, ref)
+        target = _target(runner, authority, ref)
+        evt = _process_event(authority, ref, target, 'proc_room')
+        assert await runner._deliver_completion_notification('[finished] RESULT_proc_room', evt) is True
+        seen = _turns(runner, authority, target, 'proc_room')
         await authority._drain(ref)
-        assert calls == []
-        assert len(_notes(authority, target)) == 1
-        assert len(_admissions(authority, ref)) == 1
-
-        # A normal local session receives the same producer result and keeps its existing resume path.
-        monkeypatch.setattr(session_policy, 'policy_for_source', lambda _runner, _source:
-                            SimpleNamespace(source='cli', platform='local'))
-        target = await _deliver(runner, authority, ref, ('async_delegation', 'ordinary', ''))
-        await authority._drain(ref)
-        assert calls == ['[finished] RESULT_ordinary']
-        assert not any('RESULT_ordinary' in str(row.get('content')) for row in _notes(authority, target))
+        assert seen == []
+        assert len(_notes(authority, target, 'proc_room')) == 1
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)

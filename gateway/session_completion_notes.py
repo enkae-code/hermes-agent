@@ -121,13 +121,18 @@ async def note_if_unviewed(authority, ref, row):
     if descriptor is None:
         return None
     from gateway.session_runtime_workers import tracked_write
-    local = (row['payload'].get('local_automation_v1') or {})
     hosted_member = False
-    if _producer(descriptor['identity']) in {'async_delegation', 'completion'} and local:
+    if live is not None and 'local_automation_v1' in row['payload']:
+        from persistence.core.errors import AuthorityRefusal
         from gateway.session_policy import policy_for_source
-        policy = policy_for_source(authority.runner, live.source) if live is not None else None
+        try:  # the server-restored launch policy, never transcript text or a client flag
+            policy = policy_for_source(authority.runner, live.source)
+        except AuthorityRefusal:  # not restored yet: the existing decision below stands
+            policy = None
         hosted_member = policy is not None and policy.source == 'bot_room' and policy.platform == 'bot_room'
-    if (hosted_member or live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+    # A hosted room member's result is always a note: its own queued room turn answers with it as context,
+    # and a standalone turn's answer never reaches the room (it showed as "(pass)").
+    if not hosted_member and (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
             or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
         await reopen_for_turn(authority, ref)
