@@ -55,11 +55,12 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
     def __init__(self, authority, loop):
         self.authority, self.loop = authority, loop
         self.member_rpcs = {}
+        # ponytail: restart loses the in-memory wake hint; the durable note still reaches the next room turn.
         self._deferred_wakes = {}  # one latest note for the owner's own seat per busy room
         super().__init__(None, store=authority_persistence(authority), placement='profile')
 
-    def wake_after_note(self, ref, seq, run_key, since=None):
-        """A busy discussion gets first chance to report the note. Never open another profile's store."""
+    def wake_after_note(self, ref, seq, run_key, since=None) -> bool:
+        """Return whether the wake is resolved; a busy discussion gets first chance to report its note."""
         from gateway.hosted_rooms import MAX_LOG_LIMIT
         from gateway.hosted_room_context import post_completion_wake
         from gateway.session_hosted_rpc import hosted_session_binding
@@ -67,11 +68,11 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             try:
                 row = self.store.sessions.get(ref.session_id)
                 if row is None or row.source != 'bot_room' or not (row.title or '').startswith('Group: '):
-                    return
+                    return True
                 room_id = row.title.removeprefix('Group: ')
                 owner = self.store.hosted_rooms.owner(room_id)
                 if owner is None:
-                    return
+                    return True
                 with self._policy_lock:
                     room = self._room(room_id)
                     homes = self.profile_homes()
@@ -79,19 +80,18 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                                    and homes.get(m['profile']) == Path(ref.profile_id)), None)
                     if member is None or hosted_session_binding(self.authority.profile_id, owner, room_id,
                                                                 member['member_id'], member['profile'])[1] != ref:
-                        return
+                        return True
                     latest = room['latest_seq']
                     snapshot = self._policy_snapshot(room)
                     if since is not None and snapshot.stopped_through_seq > since:
-                        return  # a Stop retired the discussion while the wake was deferred
+                        return True  # a Stop retired the discussion while the wake was deferred
                     if snapshot.events:
                         self._deferred_wakes[room_id] = (ref, seq, run_key, latest if since is None else since)
                         if since is None:
                             self.wakeup()
-                        return
-                    self._deferred_wakes.pop(room_id, None)
+                        return False
                     if since is not None and latest - since > MAX_LOG_LIMIT:
-                        return  # the bounded log can no longer prove there was no intervening reply
+                        return True  # the bounded log can no longer prove there was no intervening reply
 
                     def covered(event):
                         # A task already finished before the note can still be published after it. Compare FIFO rows.
@@ -101,24 +101,28 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                         task = self.store.hosted_room_driver.get_task(
                             HostedTaskIdentity(room_id, p['task_id'], p['thread_id'], p['turn_id']), placement=self.placement)
                         reply = self.store.admissions.get(admission_id=task['settlement_id'])
+                        # A later admission on this seat saw the note; coverage does not depend on its reply text.
                         return reply is not None and reply.target_session_id == ref.session_id and reply.seq > seq
 
                     posted = post_completion_wake(self.store, placement=self.placement, room_id=room_id,
                                                   handle=member['handle'], run_key=run_key, latest_seq=latest,
                                                   covered_by=None if since is None else covered)
+                    if since is None:  # This new note supersedes any older deferred wake.
+                        self._deferred_wakes.pop(room_id, None)
                 if posted:
                     self.wakeup()
-                return
+                return True
             except (OSError, ValueError, PersistenceError):
                 if attempt:
                     logging.getLogger(__name__).warning('Could not post hosted-room background completion wake', exc_info=True)
+        return False
 
     def prepare_room(self, binding):
         super().prepare_room(binding)
         with self._policy_lock:
-            pending = self._deferred_wakes.pop(binding.room_id, None)
-            if pending is not None:
-                self.wake_after_note(*pending)
+            pending = self._deferred_wakes.get(binding.room_id)
+            if pending is not None and self.wake_after_note(*pending):
+                del self._deferred_wakes[binding.room_id]
 
     def _make_rpc(self, server):
         # Member-specific canonical transports retain exact durable history. They

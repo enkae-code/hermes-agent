@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 
 from gateway import hosted_rooms
-from gateway.hosted_room_context import post_completion_wake, set_room_context
+from gateway.hosted_room_context import post_completion_wake, post_scheduled_message, set_room_context
 from gateway.platforms.event import MessageEvent
 from gateway.session_authority import SessionAuthority
 from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
@@ -155,14 +155,27 @@ async def test_late_completion_wakes_a_settled_room_once(lead_room, monkeypatch)
     wake, = _wakes(service)
     assert '@lead' in wake['payload']['text'] and len(prompts) == 2
     assert 'a background job you started has finished' in prompts[1]
-    assert ('- When a background job or delegation you start finishes, an automated post wakes you here; answer it with what happened, what you did, and next steps. If you already reported that result, say so in one line.') in prompt.splitlines()
+    assert ('- Results of background jobs and delegations you start reach you here — usually an automated post '
+            'wakes you; otherwise on your next room turn. If your reply depends on one, say it is pending.') in prompt.splitlines()
 
 
 @pytest.mark.asyncio
-async def test_reply_executed_before_note_does_not_cover_it(lead_room, monkeypatch):
+@pytest.mark.parametrize('append_failures', [0, 2])
+async def test_reply_executed_before_note_does_not_cover_it(lead_room, monkeypatch, append_failures):
     runner, authority, service = lead_room
     marker = 'busy_member_result'
     seen = []
+    attempts = []
+    append = hosted_rooms.append_event
+
+    def append_after_recovery(store, **kwargs):
+        if kwargs['actor'].get('id') == 'cron:background-completion':
+            attempts.append(kwargs['event_id'])
+            if len(attempts) <= append_failures:
+                raise OSError('temporary write failure')
+        return append(store, **kwargs)
+
+    monkeypatch.setattr(hosted_rooms, 'append_event', append_after_recovery)
 
     async def model(message, history, session_id, **_kwargs):
         seen.append(any(marker in str(m.get('content')) for m in history))
@@ -183,6 +196,8 @@ async def test_reply_executed_before_note_does_not_cover_it(lead_room, monkeypat
     await async_wait_until(lambda: any(e['kind'] == 'message.member' and e['payload']['text'] == 'Finished.'
                                        for e in service._events('room')), timeout=8, what='reply that saw the note')
     assert seen == [False, True]
+    wake, = _wakes(service)
+    assert attempts == [wake['event_id']] * (append_failures + 1)
 
 
 @pytest.mark.asyncio
@@ -251,14 +266,25 @@ async def test_completion_wake_budget_reopens_after_human_message(lead_room, mon
         race_patch.setattr(hosted_rooms, 'append_event', race)
         results = await asyncio.gather(*(asyncio.to_thread(wake, key) for key in ('third', 'fourth')), return_exceptions=True)
     assert sum(isinstance(result, EventCursorConflictError) for result in results) == 1
-    with monkeypatch.context() as short_window:
-        short_window.setattr(hosted_rooms, 'MAX_LOG_LIMIT', 2)
-        assert wake('older-wake-outside-window') is None
     assert wake('still-full') is None
     assert len(_wakes(service)) == 3
     service.send(room_id='room', event_id='human-reopens', payload={'text': 'Checking in', 'thread_id': 'human'})
     assert wake('cap-after-human') is not None
     assert len(_wakes(service)) == 4
+
+
+@pytest.mark.asyncio
+async def test_completion_wake_budget_when_human_predates_tail(lead_room):
+    _runner, _authority, service = lead_room
+    assert await asyncio.to_thread(service.stop, timeout=5)
+    service.send(room_id='room', event_id='ask', payload={'text': 'Checking in', 'thread_id': 'thread'})
+    for i in range(500):
+        post_scheduled_message(service.store, placement=service.placement, room_id='room', job_id='ordinary',
+                               job_name='Update', run_key=str(i), text='Update')
+    for i in range(4):
+        wake = post_completion_wake(service.store, placement=service.placement, room_id='room',
+                                    handle='lead', run_key=str(i))
+        assert (wake is not None) == (i < 3)
 
 
 @pytest.mark.asyncio

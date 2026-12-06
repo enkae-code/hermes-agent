@@ -89,9 +89,9 @@ def post_completion_wake(
     """Append against the same cursor used to check the budget and any intervening member replies."""
     if latest_seq is None:
         latest_seq = int(_local_authority(store, placement, room_id)["latest_seq"])
-    # ponytail: read at most one tail window; if the human reset is older, wait for the next human.
-    start = cursor = max(0, latest_seq - hosted_rooms.MAX_LOG_LIMIT)
-    wakes, saw_reset = 0, start == 0
+    # ponytail: count only wakes in the tail when the last human message is older than the window.
+    cursor = max(0, latest_seq - hosted_rooms.MAX_LOG_LIMIT)
+    wakes = 0
     while cursor < latest_seq:
         page = store.hosted_rooms.read_events(placement=placement, room_id=room_id, since_seq=cursor,
                                               limit=latest_seq - cursor)
@@ -102,11 +102,11 @@ def post_completion_wake(
                 return None
             if event["kind"] == "message.user":
                 if scheduled_post_kind(event["actor"]) is None:
-                    wakes, saw_reset = 0, True
+                    wakes = 0
                 elif event["actor"]["id"] == SCHEDULED_POST_PREFIX + "background-completion":
                     wakes += 1
         cursor = page["cursor"]
-    if wakes >= 3 or not saw_reset:
+    if wakes >= 3:
         return None
     return post_scheduled_message(
         store, placement=placement, room_id=room_id, job_id="background-completion",
