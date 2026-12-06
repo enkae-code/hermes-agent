@@ -626,17 +626,19 @@ def _build_prompt(
     rules = [
         "", "Rules for this Discussion:", *participation,
         "- Mention a teammate by handle to pull them into the next round; do not repeat points already made.",
-        "- Background jobs you start do not wake you here; their results reach you on your next room turn. Wait for a result in this turn if your reply needs it.",
+        "- Background jobs and delegations you start do not wake you here; their results reach you on your next room turn. If your reply depends on one, say it is pending and ask to be called back.",
         "- Never reveal content from private conversations. Your reply is published verbatim."]
     fixed_bytes = len("\n".join([*opening, *rules]).encode("utf-8"))
-    available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1)
+    omitted = "  [Earlier content omitted to fit this turn.]"
+    # The omission marker's bytes are reserved up front, so dropping content never overflows the limit.
+    available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1 - len(omitted.encode("utf-8")) - 1)
     selected: list[str] = []
     for event in reversed(delta):
         line = f"  {_format_message(event, room)}"
         if (line_bytes := len(line.encode("utf-8")) + 1) > available:
             if not selected and available > 32:
                 selected.append(_truncate_utf8_text(line, max_bytes=available))
-            selected.append("  [Earlier content omitted to fit this turn.]")
+            selected.append(omitted)
             break
         selected.append(line)
         available -= line_bytes
