@@ -24,19 +24,14 @@ spend that limit: successful results and process exits, whatever their exit code
 A native hosted room member (its restored launch policy is ``bot_room``) keeps an async delegation's
 result or a process exit as a note, viewer or not: its next room turn answers with it, while a
 standalone turn's answer never reaches the room (the room then showed only "(pass)").
+Cross-profile members cannot reach the owner's store to auto-wake the room; their results surface on the next room turn.
 """
 import asyncio
 import json
-import logging
-import re
 from functools import partial
 
-from cron.scheduler_delivery_room import _find_room_store, _handle
-from gateway.hosted_room_context import post_completion_wake
 from gateway.session_persistence import authority_persistence
 from gateway.session_viewer_close import _physical_target
-from persistence import PersistenceError
-from gateway.hosted_rooms import AuthorityConflictError
 
 # ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit
 # and its watch-pattern notices.
@@ -166,35 +161,9 @@ async def note_if_unviewed(authority, ref, row):
     if 'plugin_card' in descriptor:  # viewers attached now paint it; a later one hydrates the row
         card = {**descriptor['plugin_card'], 'text': descriptor['display_text']}
         live.event_stream.publish(ref.session_id, card, event_type='plugin.card')
-    if hosted_member:
-        authority.pending_results[row['admission_id']] = {'result': {'final_response': '', 'messages': []}, 'usage': {}}
-        await _post_hosted_completion_wake(authority, ref, live, descriptor)
-    return ''
-
-
-async def _post_hosted_completion_wake(authority, ref, live, descriptor):
-    """Best-effort room wake after the durable note is safe."""
-    title_row = authority_persistence(authority).sessions.get(ref.session_id)
-    title = getattr(title_row, 'title', None) if title_row is not None else None
-    match = re.fullmatch(r'Group: ([A-Za-z0-9][A-Za-z0-9._:-]*)', str(title or ''))
-    if match is None:
-        return
-    room_id = match.group(1)
-    profile = getattr(live.source, 'profile', None) or authority.profile_id
-    try:
-        store_ref = await asyncio.to_thread(_find_room_store, room_id, profile)
-        if store_ref is None:
-            return
-        def post():
-            with _handle(store_ref) as store:
-                room = store.hosted_rooms.room_state(placement=store_ref[1], room_id=room_id)
-                handles = [member['handle'] for member in room['members'] if member.get('profile') == profile]
-                if len(handles) == 1:
-                    post_completion_wake(store, placement=store_ref[1], room_id=room_id,
-                                         handle=handles[0], run_key=descriptor['identity'])
-        await asyncio.to_thread(post)
+    authority.pending_results[row['admission_id']] = {'result': {'final_response': '', 'messages': []}, 'usage': {}}
+    if hosted_member and (descriptor.get('resumes_parent') or descriptor.get('wakes_parent')):
         service = getattr(authority, 'hosted_room_service', None)
-        if service is not None:  # plan the room now rather than at the next idle poll
-            service.wakeup()
-    except (ValueError, OSError, PersistenceError, AuthorityConflictError):
-        logging.getLogger(__name__).warning('Could not post hosted-room background completion wake', exc_info=True)
+        if service is not None:
+            await asyncio.to_thread(service.wake_after_note, ref, row['seq'], descriptor['identity'])
+    return ''

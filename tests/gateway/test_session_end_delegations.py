@@ -195,7 +195,7 @@ async def test_a_closed_sessions_refusal_goes_with_its_live_state(tmp_path, monk
 
 # --- completions for a local session with no viewer --------------------------------------------
 
-async def _local(tmp_path, monkeypatch):
+async def _local(tmp_path, monkeypatch, *, profile_id='default'):
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner
     from gateway.session_authority import SessionAuthority, initialize_session_authority
@@ -209,9 +209,9 @@ async def _local(tmp_path, monkeypatch):
     # The storage interface handle on the same state.db, as the runner and its authority hold one in production.
     persistence = open_persistence(profile_scope(home=tmp_path))
     monkeypatch.setattr(GatewayRunner, 'persistence', persistence)
-    authority = await initialize_session_authority(runner, profile_id='default', instance_id='lc7',
+    authority = await initialize_session_authority(runner, profile_id=profile_id, instance_id='lc7',
                                                    persistence=persistence)
-    actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}),
+    actor = SessionActor('test-owner', profile_id, frozenset({'session:create', 'session:submit', 'session:read'}),
                       'fixture')
     ref = create_local_session(authority, actor, dict(request_id='lc7', source='cli', model='fixture', toolsets=[]))
     return runner, authority, ref, actor

@@ -1,22 +1,25 @@
 """Native room members retain background results for their next room turn."""
 import asyncio
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 
-from gateway.hosted_room_context import set_room_context
+from gateway import hosted_rooms
+from gateway.hosted_room_context import post_completion_wake, set_room_context
 from gateway.platforms.event import MessageEvent
 from gateway.session_authority import SessionAuthority
 from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
 from gateway.session_hosted_service import CanonicalHostedRoomService
+from persistence.gateway.hosted_rooms import EventCursorConflictError
 from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import session_row
 from tests.gateway.test_completion_admission import pending
 from tests.gateway.test_session_end_delegations import _local
 from tests.gateway.test_unviewed_completion_notes import _process_event, _target, _turns
-from tests.gateway.test_unviewed_delegation_failure_turn import _notes
+from tests.gateway.test_unviewed_delegation_failure_turn import _batch, _notes
 from tests.waiting import async_wait_until
 
 
@@ -77,10 +80,10 @@ async def test_watched_room_member_watch_match_still_runs_its_turn(room_member):
 @pytest_asyncio.fixture
 async def lead_room(tmp_path, monkeypatch):
     schedule = SessionAuthority._schedule
-    runner, authority, _, _ = await _local(tmp_path, monkeypatch)
+    runner, authority, _, _ = await _local(tmp_path, monkeypatch, profile_id=str(tmp_path.resolve()))
     service = CanonicalHostedRoomService(authority, asyncio.get_running_loop())
     monkeypatch.setattr(authority, 'hosted_room_service', service, raising=False)
-    # The fixture has a symbolic default profile ID; no second gateway is needed for a lead self-assignment.
+    # The launch profile is seated by name, but its authority is keyed by its absolute home.
     monkeypatch.setattr(service, 'profile_homes', lambda: {'default': Path(authority.profile_id), 'other': tmp_path / 'other'})
     monkeypatch.setattr(authority, '_schedule', schedule.__get__(authority))
     # Room handles trigger @-reference preparation; don't resolve a live model for its context budget.
@@ -99,6 +102,10 @@ async def lead_room(tmp_path, monkeypatch):
             assert await asyncio.to_thread(service.stop, timeout=5)
         finally:
             close_stores_under(tmp_path)
+
+
+def _wakes(service):
+    return [e for e in service._events('room') if e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion']
 
 
 async def _settle_round(service, text):
@@ -135,49 +142,52 @@ async def test_late_completion_wakes_a_settled_room_once(lead_room, monkeypatch)
     marker = 'late_room_check'
     event = _process_event(authority, rpc.ref, target, marker)
     live = authority.sessions[rpc.ref.session_id]
-    admissions = authority.persistence.admissions
-    before = admissions.list(session_id=rpc.ref.session_id, pending_only=False)
-    for _ in range(2):  # The same producer identity is offered again after its first delivery settled.
+    assert Path(authority.profile_id).is_absolute() and live.source.profile is None
+    for _ in range(2):  # Offer the same identity again only after its first wake discussion settled.
         assert await runner._deliver_completion_notification(f'[finished] RESULT_{marker}', dict(event)) is True
-        await asyncio.wait_for(asyncio.shield(live.task), timeout=8)
-        assert len(_notes(authority, target, marker)) == 1
-        completion, = admissions.list(session_id=rpc.ref.session_id, pending_only=False)[len(before):]
-        assert completion.outcome == 'completed'
-        # The settled room is woken by one automated post (not a standalone turn), even on a re-offer.
-        assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
-                   for e in service._events('room')) == 1
-    await async_wait_until(lambda: len(prompts) == 2, timeout=8, what='the woken room turn')
+        await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=rpc.ref.session_id)
+                               and sum(e['kind'] == 'room.activity' and e['payload']['status'] == 'settled'
+                                       for e in service._events('room')) == 2, timeout=8, what='settled wake')
+    assert len(_notes(authority, target, marker)) == 1
+    completion, = (a for a in authority.persistence.admissions.list(session_id=rpc.ref.session_id, pending_only=False)
+                   if a.principal_id.startswith('automation:'))
+    assert completion.outcome == 'completed'
+    wake, = _wakes(service)
+    assert '@lead' in wake['payload']['text'] and len(prompts) == 2
     assert 'a background job you started has finished' in prompts[1]
     assert ('- When a background job or delegation you start finishes, an automated post wakes you here; answer it with what happened, what you did, and next steps. If you already reported that result, say so in one line.') in prompt.splitlines()
 
 
 @pytest.mark.asyncio
-async def test_completion_wakes_idle_room_member(lead_room, monkeypatch):
+async def test_reply_executed_before_note_does_not_cover_it(lead_room, monkeypatch):
     runner, authority, service = lead_room
+    marker = 'busy_member_result'
+    seen = []
+
     async def model(message, history, session_id, **_kwargs):
-        return _agent_result('Started the check.', history, session_id)
+        seen.append(any(marker in str(m.get('content')) for m in history))
+        if len(seen) == 1:
+            rpc, = service.member_rpcs.values()
+            event = _process_event(authority, rpc.ref, _target(runner, authority, rpc.ref), marker)
+            assert await runner._deliver_completion_notification(f'[finished] RESULT_{marker}', event)
+        return _agent_result('Finished.' if seen[-1] else 'Started.', history, session_id)
+
     monkeypatch.setattr(runner, '_run_agent', model)
-    await _settle_round(service, '@lead Start the check.')
-    rpc, = service.member_rpcs.values()
-    target = _target(runner, authority, rpc.ref)
-    marker = 'idle_member_result'
-    async def completion_model(message, history, session_id, **_kwargs):
-        return _agent_result('Finished: passed; next: review.', history, session_id)
-    monkeypatch.setattr(runner, '_run_agent', completion_model)
-    event = _process_event(authority, rpc.ref, target, marker)
-    assert await runner._deliver_completion_notification('[finished] result', event) is True
-    await asyncio.wait_for(asyncio.shield(authority.sessions[rpc.ref.session_id].task), timeout=8)
-    await async_wait_until(lambda: any(e['kind'] == 'message.member' and e['payload']['text'] == 'Finished: passed; next: review.'
-                                       for e in service._events('room')),
-                           timeout=8, what='completion wake member reply')
-    events = service._events('room')
-    wakes = [e for e in events if e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion']
-    assert len(wakes) == 1 and '@lead' in wakes[0]['payload']['text']
-    assert any(e['kind'] == 'message.member' and e['payload']['text'] == 'Finished: passed; next: review.' for e in events)
+    # The first turn will publish after the note, but could not have read it.
+    with monkeypatch.context() as hold:
+        hold.setattr(service, '_publish_terminal_tasks', lambda room: False)
+        service.send(room_id='room', event_id='ask', payload={'text': '@lead Start.', 'thread_id': 'thread'})
+        await async_wait_until(lambda: seen and not authority.persistence.admissions.list(
+            session_id=next(iter(service.member_rpcs.values())).ref.session_id), timeout=8, what='note settlement')
+    service.wakeup()
+    await async_wait_until(lambda: any(e['kind'] == 'message.member' and e['payload']['text'] == 'Finished.'
+                                       for e in service._events('room')), timeout=8, what='reply that saw the note')
+    assert seen == [False, True]
 
 
 @pytest.mark.asyncio
-async def test_completion_wake_retry_is_idempotent(lead_room, monkeypatch):
+@pytest.mark.parametrize('fault', ['transient', 'moved-cursor', 'unavailable'])
+async def test_wake_append_retries_once_without_a_new_admission(lead_room, monkeypatch, caplog, fault):
     runner, authority, service = lead_room
     async def model(message, history, session_id, **_kwargs):
         return _agent_result('Started the check.', history, session_id)
@@ -189,27 +199,89 @@ async def test_completion_wake_retry_is_idempotent(lead_room, monkeypatch):
     async def completion_model(message, history, session_id, **_kwargs):
         return _agent_result('Done.', history, session_id)
     monkeypatch.setattr(runner, '_run_agent', completion_model)
-    for _ in range(2):
-        assert await runner._deliver_completion_notification('[finished] result', dict(event)) is True
-        await asyncio.wait_for(asyncio.shield(authority.sessions[rpc.ref.session_id].task), timeout=8)
-    assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
-               for e in service._events('room')) == 1
+    append = hosted_rooms.append_event
+    attempts = []
+
+    def transient(store, **kwargs):
+        if kwargs['actor'].get('id') == 'cron:background-completion':
+            attempts.append((kwargs['event_id'], kwargs['expected_latest_seq']))
+            if fault == 'unavailable' or (fault == 'transient' and len(attempts) == 1):
+                raise OSError('temporary write failure')
+            if fault == 'moved-cursor' and len(attempts) == 1:
+                set_room_context(store, placement='profile', room_id='room', event_id='concurrent-edit', purpose='', notes='updated')
+        return append(store, **kwargs)
+
+    monkeypatch.setattr(hosted_rooms, 'append_event', transient)
+    assert await runner._deliver_completion_notification('[finished] RESULT_wake_retry', event) is True
+    await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=rpc.ref.session_id),
+                           timeout=8, what='durable note settlement')
+    assert len(_notes(authority, target, 'wake_retry')) == 1
+    first, second = attempts
+    assert first[0] == second[0]
+    if fault == 'moved-cursor':
+        assert second[1] > first[1]
+    if fault == 'unavailable':
+        assert 'Could not post hosted-room background completion wake' in caplog.text
+        assert not _wakes(service)
+        return
+    await async_wait_until(lambda: any(e['kind'] == 'message.member' and e['payload']['text'] == 'Done.'
+                                       for e in service._events('room')), timeout=8, what='retry publishes the room reply')
+    assert len(_wakes(service)) == 1
 
 
 @pytest.mark.asyncio
-async def test_completion_wake_budget_reopens_after_human_message(lead_room):
-    from gateway.hosted_room_context import post_completion_wake
+async def test_completion_wake_budget_reopens_after_human_message(lead_room, monkeypatch):
     _runner, _authority, service = lead_room
     store = service.store
-    for index in range(4):
-        post_completion_wake(store, placement=service.placement, room_id='room', handle='lead', run_key=f'cap-{index}')
-    events = service._events('room')
-    assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
-               for e in events) == 3
+    assert await asyncio.to_thread(service.stop, timeout=5)  # only the two competing writers advance the log
+
+    def wake(key):
+        return post_completion_wake(store, placement=service.placement, room_id='room', handle='lead', run_key=key)
+
+    wake('first')
+    wake('second')
+    both_budgeted = Barrier(2, timeout=5)
+    append = hosted_rooms.append_event
+
+    def race(*args, **kwargs):
+        both_budgeted.wait()
+        return append(*args, **kwargs)
+
+    with monkeypatch.context() as race_patch:
+        race_patch.setattr(hosted_rooms, 'append_event', race)
+        results = await asyncio.gather(*(asyncio.to_thread(wake, key) for key in ('third', 'fourth')), return_exceptions=True)
+    assert sum(isinstance(result, EventCursorConflictError) for result in results) == 1
+    with monkeypatch.context() as short_window:
+        short_window.setattr(hosted_rooms, 'MAX_LOG_LIMIT', 2)
+        assert wake('older-wake-outside-window') is None
+    assert wake('still-full') is None
+    assert len(_wakes(service)) == 3
     service.send(room_id='room', event_id='human-reopens', payload={'text': 'Checking in', 'thread_id': 'human'})
-    post_completion_wake(store, placement=service.placement, room_id='room', handle='lead', run_key='cap-after-human')
-    assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
-               for e in service._events('room')) == 4
+    assert wake('cap-after-human') is not None
+    assert len(_wakes(service)) == 4
+
+
+@pytest.mark.asyncio
+async def test_interim_child_failure_is_only_a_note_until_the_batch_finishes(lead_room, monkeypatch):
+    runner, authority, service = lead_room
+    async def model(message, history, session_id, **_kwargs):
+        return _agent_result('Acknowledged.', history, session_id)
+    monkeypatch.setattr(runner, '_run_agent', model)
+    await _settle_round(service, '@lead Start the check.')
+    rpc, = service.member_rpcs.values()
+    live = authority.sessions[rpc.ref.session_id]
+    target = _target(runner, authority, rpc.ref)
+    final = dict(_batch(live.route, 'batch_work', 'error'), parent_session_id=target)
+    interim = dict(final, task_failure_notice=True, status='running')
+    interim.pop('completed_at')
+    assert await runner._deliver_async_delegation_group([interim])
+    await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=rpc.ref.session_id),
+                           timeout=8, what='interim notice settlement')
+    assert len(_notes(authority, target, 'batch_work')) == 1
+    assert not _wakes(service)
+    assert await runner._deliver_async_delegation_group([final])
+    await async_wait_until(lambda: len(_wakes(service)) == 1,
+                           timeout=8, what='final batch result wakes the room')
 
 
 @pytest.mark.asyncio
@@ -259,9 +331,13 @@ async def test_lead_posts_its_room_reply_after_delegation(lead_room, monkeypatch
         return _agent_result(text, history, session_id)
 
     monkeypatch.setattr(runner, '_run_agent', model)
-    events = await _settle_round(service, 'Did the check pass?')
+    await _settle_round(service, 'Did the check pass?')
+    binding, = service.bindings()
+    await asyncio.to_thread(service.prepare_room, binding)  # include the idle pass after publication
+    events = service._events('room')
     replies = [e for e in events if e['kind'] == 'message.member']
     assert [e['payload']['text'] for e in replies] == [answer], (calls, events)
+    assert not _wakes(service)
     assert calls == ['routing', 'reply']
     reply, = replies
     assert reply['payload']['member_id'] == 'lead'

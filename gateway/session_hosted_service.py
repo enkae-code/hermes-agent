@@ -1,6 +1,7 @@
 """Authority-bound hosted service; no legacy session server is constructed."""
 import asyncio
 import hashlib
+import logging
 from contextlib import nullcontext, suppress
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from gateway.session_authorities import active_authority, all_authorities, async
 from gateway.session_hosted_controls import HostedControls
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, PersistenceError
 from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity
 from tui_gateway.hosted_room_service import HostedRoomService
 
@@ -54,7 +55,70 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
     def __init__(self, authority, loop):
         self.authority, self.loop = authority, loop
         self.member_rpcs = {}
+        self._deferred_wakes = {}  # one latest note for the owner's own seat per busy room
         super().__init__(None, store=authority_persistence(authority), placement='profile')
+
+    def wake_after_note(self, ref, seq, run_key, since=None):
+        """A busy discussion gets first chance to report the note. Never open another profile's store."""
+        from gateway.hosted_rooms import MAX_LOG_LIMIT
+        from gateway.hosted_room_context import post_completion_wake
+        from gateway.session_hosted_rpc import hosted_session_binding
+        for attempt in range(2):  # ponytail: one retry, including a stale cursor; the note outlives either failure.
+            try:
+                row = self.store.sessions.get(ref.session_id)
+                if row is None or row.source != 'bot_room' or not (row.title or '').startswith('Group: '):
+                    return
+                room_id = row.title.removeprefix('Group: ')
+                owner = self.store.hosted_rooms.owner(room_id)
+                if owner is None:
+                    return
+                with self._policy_lock:
+                    room = self._room(room_id)
+                    homes = self.profile_homes()
+                    member = next((m for m in room['members'] if (m.get('target') or {}).get('kind', 'local') == 'local'
+                                   and homes.get(m['profile']) == Path(ref.profile_id)), None)
+                    if member is None or hosted_session_binding(self.authority.profile_id, owner, room_id,
+                                                                member['member_id'], member['profile'])[1] != ref:
+                        return
+                    latest = room['latest_seq']
+                    snapshot = self._policy_snapshot(room)
+                    if since is not None and snapshot.stopped_through_seq > since:
+                        return  # a Stop retired the discussion while the wake was deferred
+                    if snapshot.events:
+                        self._deferred_wakes[room_id] = (ref, seq, run_key, latest if since is None else since)
+                        if since is None:
+                            self.wakeup()
+                        return
+                    self._deferred_wakes.pop(room_id, None)
+                    if since is not None and latest - since > MAX_LOG_LIMIT:
+                        return  # the bounded log can no longer prove there was no intervening reply
+
+                    def covered(event):
+                        # A task already finished before the note can still be published after it. Compare FIFO rows.
+                        p = event['payload']
+                        if event['seq'] <= since or event['kind'] != 'message.member' or p['member_id'] != member['member_id']:
+                            return False
+                        task = self.store.hosted_room_driver.get_task(
+                            HostedTaskIdentity(room_id, p['task_id'], p['thread_id'], p['turn_id']), placement=self.placement)
+                        reply = self.store.admissions.get(admission_id=task['settlement_id'])
+                        return reply is not None and reply.target_session_id == ref.session_id and reply.seq > seq
+
+                    posted = post_completion_wake(self.store, placement=self.placement, room_id=room_id,
+                                                  handle=member['handle'], run_key=run_key, latest_seq=latest,
+                                                  covered_by=None if since is None else covered)
+                if posted:
+                    self.wakeup()
+                return
+            except (OSError, ValueError, PersistenceError):
+                if attempt:
+                    logging.getLogger(__name__).warning('Could not post hosted-room background completion wake', exc_info=True)
+
+    def prepare_room(self, binding):
+        super().prepare_room(binding)
+        with self._policy_lock:
+            pending = self._deferred_wakes.pop(binding.room_id, None)
+            if pending is not None:
+                self.wake_after_note(*pending)
 
     def _make_rpc(self, server):
         # Member-specific canonical transports retain exact durable history. They

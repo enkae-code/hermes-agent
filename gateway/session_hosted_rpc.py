@@ -22,6 +22,14 @@ _RESULTLESS_OUTCOMES = frozenset({'interrupted', 'cancelled'})
 _RESULTS_BUDGET_BYTES = 384 * 1024
 
 
+def hosted_session_binding(profile_id, owner, room_id, member_id, profile):
+    """Canonical creation key and local ref for this exact hosted seat, including after restart."""
+    from persistence.authority.bindings import local_session_id
+    binding = json.dumps([room_id, member_id, profile], separators=(',', ':'))
+    creation_id = 'hosted:' + hashlib.sha256(binding.encode()).hexdigest()
+    return creation_id, SessionRef(profile_id, local_session_id(profile_id, owner, creation_id))
+
+
 class HostedRoomAuthorityRPC:
     accepts_attachments = True  # submit resolves event-bound bytes per member
 
@@ -32,11 +40,8 @@ class HostedRoomAuthorityRPC:
         self.principal, self.authorizer, self.timeout = principal, authorize, timeout
         self.hosted_guard = hosted_guard  # (task, generation) -> the admission's hosted member check
         self.callbacks = {}
-        binding = json.dumps([room_id, member_id, profile], separators=(',', ':'))
-        self.creation_id = 'hosted:' + hashlib.sha256(binding.encode()).hexdigest()
-        from persistence.authority.bindings import local_session_id
-        self.ref = SessionRef(authority.profile_id, local_session_id(
-            authority.profile_id, principal.subject, self.creation_id))
+        self.creation_id, self.ref = hosted_session_binding(
+            authority.profile_id, principal.subject, room_id, member_id, profile)
 
     def _call(self, operation, **params):
         try:

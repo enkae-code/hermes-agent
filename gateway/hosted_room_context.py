@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from gateway import hosted_rooms
@@ -83,29 +83,36 @@ def set_room_context(
 
 def post_completion_wake(
     store: Persistence, *, placement: HostedPlacement, room_id: Any, handle: str, run_key: str,
+    latest_seq: int | None = None, covered_by: Callable[[Mapping[str, Any]], bool] | None = None,
     now: float | None = None,
 ) -> dict[str, Any] | None:
-    """Wake one room member for a completed background result, at most three times per human turn."""
-    # ponytail: three automated wakes per human turn; a higher cap risks a self-sustaining room loop.
-    actor_id = SCHEDULED_POST_PREFIX + "background-completion"
-    cursor, events = 0, []
-    while True:
-        page = store.hosted_rooms.read_events(placement=placement, room_id=str(room_id), since_seq=cursor)
-        events.extend(page["events"])
+    """Append against the same cursor used to check the budget and any intervening member replies."""
+    if latest_seq is None:
+        latest_seq = int(_local_authority(store, placement, room_id)["latest_seq"])
+    # ponytail: read at most one tail window; if the human reset is older, wait for the next human.
+    start = cursor = max(0, latest_seq - hosted_rooms.MAX_LOG_LIMIT)
+    wakes, saw_reset = 0, start == 0
+    while cursor < latest_seq:
+        page = store.hosted_rooms.read_events(placement=placement, room_id=room_id, since_seq=cursor,
+                                              limit=latest_seq - cursor)
+        if page["cursor"] <= cursor:
+            raise hosted_rooms.HostedRoomError("Completion wake budget cursor did not advance.")
+        for event in page["events"]:
+            if covered_by is not None and covered_by(event):
+                return None
+            if event["kind"] == "message.user":
+                if scheduled_post_kind(event["actor"]) is None:
+                    wakes, saw_reset = 0, True
+                elif event["actor"]["id"] == SCHEDULED_POST_PREFIX + "background-completion":
+                    wakes += 1
         cursor = page["cursor"]
-        if not page["has_more"]:
-            break
-    human_seq = max((int(event["seq"]) for event in events
-                     if event["kind"] == "message.user"
-                     and scheduled_post_kind(event.get("actor")) is None), default=0)
-    wakes = sum(event["kind"] == "message.user" and event.get("actor", {}).get("id") == actor_id
-                and int(event["seq"]) > human_seq for event in events)
-    if wakes >= 3:
+    if wakes >= 3 or not saw_reset:
         return None
     return post_scheduled_message(
         store, placement=placement, room_id=room_id, job_id="background-completion",
         job_name="Background job finished (automated)", run_key=run_key,
-        text=f"@{handle} a background job you started has finished. Its result is in your notes: reply with what happened, what you did, and next steps.", now=now)
+        text=f"@{handle} a background job you started has finished. Its result is in your notes: reply with what happened, what you did, and next steps.",
+        expected_latest_seq=latest_seq, now=now)
 
 
 def scheduled_post_kind(actor: Mapping[str, Any] | None) -> str | None:
@@ -120,7 +127,7 @@ def scheduled_post_kind(actor: Mapping[str, Any] | None) -> str | None:
 
 def post_scheduled_message(
     store: Persistence, *, placement: HostedPlacement, room_id: Any, job_id: str, job_name: str, run_key: str,
-    text: str, notice: bool = False, now: float | None = None,
+    text: str, notice: bool = False, expected_latest_seq: int | None = None, now: float | None = None,
 ) -> dict[str, Any]:
     """Append one cron output to a room. Idempotent per ``run_key``: a retried delivery of the same run
     returns the original event instead of posting twice."""
@@ -142,7 +149,7 @@ def post_scheduled_message(
         return hosted_rooms.append_event(
             store, placement=placement, room_id=room_id, event_id=event_id, kind="message.user", actor=actor,
             payload=payload, authority_gateway_id=state["authority_gateway_id"],
-            authority_epoch=state["authority_epoch"], now=now)
+            authority_epoch=state["authority_epoch"], expected_latest_seq=expected_latest_seq, now=now)
     except hosted_rooms.EventConflictError:
         # A retry of the same run re-rendered different text (a re-run agent, a new timestamp): the first
         # post already landed and the run is delivered, so report that post rather than a failure.
