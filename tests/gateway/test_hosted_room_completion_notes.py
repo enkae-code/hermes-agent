@@ -115,7 +115,7 @@ def _agent_result(text, history, session_id):
 
 
 @pytest.mark.asyncio
-async def test_late_completion_does_not_restart_a_settled_room(lead_room, monkeypatch):
+async def test_late_completion_wakes_a_settled_room_once(lead_room, monkeypatch):
     runner, authority, service = lead_room
     prompts = []
 
@@ -140,12 +140,14 @@ async def test_late_completion_does_not_restart_a_settled_room(lead_room, monkey
     for _ in range(2):  # The same producer identity is offered again after its first delivery settled.
         assert await runner._deliver_completion_notification(f'[finished] RESULT_{marker}', dict(event)) is True
         await asyncio.wait_for(asyncio.shield(live.task), timeout=8)
-        assert prompts == [prompt], 'a late result must not start standalone inference'
         assert len(_notes(authority, target, marker)) == 1
         completion, = admissions.list(session_id=rpc.ref.session_id, pending_only=False)[len(before):]
         assert completion.outcome == 'completed'
-        assert room_tasks(placement=service.placement, room_id='room') == tasks
-        assert tuple(service._events('room')) == events  # Includes message.member.
+        # The settled room is woken by one automated post (not a standalone turn), even on a re-offer.
+        assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
+                   for e in service._events('room')) == 1
+    await async_wait_until(lambda: len(prompts) == 2, timeout=8, what='the woken room turn')
+    assert 'a background job you started has finished' in prompts[1]
     assert ('- When a background job or delegation you start finishes, an automated post wakes you here; answer it with what happened, what you did, and next steps. If you already reported that result, say so in one line.') in prompt.splitlines()
 
 
@@ -165,7 +167,8 @@ async def test_completion_wakes_idle_room_member(lead_room, monkeypatch):
     event = _process_event(authority, rpc.ref, target, marker)
     assert await runner._deliver_completion_notification('[finished] result', event) is True
     await asyncio.wait_for(asyncio.shield(authority.sessions[rpc.ref.session_id].task), timeout=8)
-    await async_wait_until(lambda: any(e['kind'] == 'message.member' for e in service._events('room')),
+    await async_wait_until(lambda: any(e['kind'] == 'message.member' and e['payload']['text'] == 'Finished: passed; next: review.'
+                                       for e in service._events('room')),
                            timeout=8, what='completion wake member reply')
     events = service._events('room')
     wakes = [e for e in events if e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion']

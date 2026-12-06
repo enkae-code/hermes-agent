@@ -84,13 +84,12 @@ def _closed_by_user(authority, session_id):
     A wake in a closed chat would also run its re-dispatched child inside the wake turn, refused the
     background."""
     from agent.subagents.background import refused_for_session
-    from gateway.session_viewer_close import ORPHAN_REASONS, _physical_target
+    from gateway.session_viewer_close import ORPHAN_REASONS
     # A close still pending (its FIFO was busy) outlives a restart in ``pending_closes``; the refusal does not.
     pending = authority.pending_closes.get(session_id)
     if refused_for_session((authority.profile_id, session_id)) or (
             pending is not None and pending.reason not in ORPHAN_REASONS):
         return True
-    from gateway.session_persistence import authority_persistence
     from persistence.conversation.sessions import RECOVERABLE_END_REASONS
     row = authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
     return row is not None and bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS
@@ -153,8 +152,6 @@ async def note_if_unviewed(authority, ref, row):
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
         await reopen_for_turn(authority, ref)
         return None
-    from gateway.session_persistence import authority_persistence
-    from gateway.session_viewer_close import _physical_target
     metadata = {'completion_note': sorted(set(descriptor.get('identities') or ()) | {descriptor['identity']})}
     metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card')
                      if key in descriptor})
@@ -196,5 +193,8 @@ async def _post_hosted_completion_wake(authority, ref, live, descriptor):
                     post_completion_wake(store, placement=store_ref[1], room_id=room_id,
                                          handle=handles[0], run_key=descriptor['identity'])
         await asyncio.to_thread(post)
+        service = getattr(authority, 'hosted_room_service', None)
+        if service is not None:  # plan the room now rather than at the next idle poll
+            service.wakeup()
     except (ValueError, OSError, PersistenceError, AuthorityConflictError):
         logging.getLogger(__name__).warning('Could not post hosted-room background completion wake', exc_info=True)
