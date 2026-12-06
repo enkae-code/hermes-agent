@@ -152,12 +152,16 @@ async def test_late_completion_does_not_restart_a_settled_room(lead_room, monkey
 @pytest.mark.asyncio
 async def test_completion_wakes_idle_room_member(lead_room, monkeypatch):
     runner, authority, service = lead_room
+    async def model(message, history, session_id, **_kwargs):
+        return _agent_result('Started the check.', history, session_id)
+    monkeypatch.setattr(runner, '_run_agent', model)
+    await _settle_round(service, '@lead Start the check.')
     rpc, = service.member_rpcs.values()
     target = _target(runner, authority, rpc.ref)
     marker = 'idle_member_result'
-    async def model(message, history, session_id, **_kwargs):
+    async def completion_model(message, history, session_id, **_kwargs):
         return _agent_result('Finished: passed; next: review.', history, session_id)
-    monkeypatch.setattr(runner, '_run_agent', model)
+    monkeypatch.setattr(runner, '_run_agent', completion_model)
     event = _process_event(authority, rpc.ref, target, marker)
     assert await runner._deliver_completion_notification('[finished] result', event) is True
     await asyncio.wait_for(asyncio.shield(authority.sessions[rpc.ref.session_id].task), timeout=8)
@@ -172,12 +176,16 @@ async def test_completion_wakes_idle_room_member(lead_room, monkeypatch):
 @pytest.mark.asyncio
 async def test_completion_wake_retry_is_idempotent(lead_room, monkeypatch):
     runner, authority, service = lead_room
+    async def model(message, history, session_id, **_kwargs):
+        return _agent_result('Started the check.', history, session_id)
+    monkeypatch.setattr(runner, '_run_agent', model)
+    await _settle_round(service, '@lead Start the check.')
     rpc, = service.member_rpcs.values()
     target = _target(runner, authority, rpc.ref)
     event = _process_event(authority, rpc.ref, target, 'wake_retry')
-    async def model(message, history, session_id, **_kwargs):
+    async def completion_model(message, history, session_id, **_kwargs):
         return _agent_result('Done.', history, session_id)
-    monkeypatch.setattr(runner, '_run_agent', model)
+    monkeypatch.setattr(runner, '_run_agent', completion_model)
     for _ in range(2):
         assert await runner._deliver_completion_notification('[finished] result', dict(event)) is True
         await asyncio.wait_for(asyncio.shield(authority.sessions[rpc.ref.session_id].task), timeout=8)
@@ -202,15 +210,22 @@ async def test_completion_wake_budget_reopens_after_human_message(lead_room):
 
 
 @pytest.mark.asyncio
-async def test_ordinary_session_control_completion_still_resumes(room_member):
-    runner, authority, ref, _actor = room_member
-    target = _target(runner, authority, ref)
-    live = authority.sessions[ref.session_id]
-    live.subscribers['watching'] = _actor
-    event = _process_event(authority, ref, target, 'ordinary_control')
-    assert await runner._deliver_completion_notification('[finished] RESULT_ordinary_control', event) is True
-    await authority._drain(ref)
-    assert len(_notes(authority, target, 'RESULT_ordinary_control')) == 0
+async def test_ordinary_session_control_completion_still_resumes(tmp_path, monkeypatch):
+    from persistence_assembly import close_stores_under
+    from tests.gateway.test_session_end_delegations import _local as ordinary_local
+    runner, authority, ref, actor = await ordinary_local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        live = authority.sessions[ref.session_id]
+        live.subscribers['watching'] = actor
+        event = _process_event(authority, ref, target, 'ordinary_control')
+        assert await runner._deliver_completion_notification('[finished] RESULT_ordinary_control', event) is True
+        seen = _turns(runner, authority, target, 'RESULT_ordinary_control')
+        await authority._drain(ref)
+        assert seen
+        assert len(_notes(authority, target, 'RESULT_ordinary_control')) == 0
+    finally:
+        close_stores_under(tmp_path)
 
 
 @pytest.mark.asyncio

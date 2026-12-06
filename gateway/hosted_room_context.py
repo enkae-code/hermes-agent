@@ -96,7 +96,8 @@ def post_completion_wake(
         if not page["has_more"]:
             break
     human_seq = max((int(event["seq"]) for event in events
-                     if event["kind"] == "message.user" and event.get("actor", {}).get("id") == "desktop"), default=0)
+                     if event["kind"] == "message.user"
+                     and scheduled_post_kind(event.get("actor")) is None), default=0)
     wakes = sum(event["kind"] == "message.user" and event.get("actor", {}).get("id") == actor_id
                 and int(event["seq"]) > human_seq for event in events)
     if wakes >= 3:
@@ -123,6 +124,7 @@ def post_scheduled_message(
 ) -> dict[str, Any]:
     """Append one cron output to a room. Idempotent per ``run_key``: a retried delivery of the same run
     returns the original event instead of posting twice."""
+    # local import: cycle with gateway.hosted_room_discussion
     from gateway.hosted_room_discussion import MAX_USER_TEXT_BYTES, validate_user_payload
 
     state = _local_authority(store, placement, room_id)
