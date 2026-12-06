@@ -146,8 +146,71 @@ async def test_late_completion_does_not_restart_a_settled_room(lead_room, monkey
         assert completion.outcome == 'completed'
         assert room_tasks(placement=service.placement, room_id='room') == tasks
         assert tuple(service._events('room')) == events  # Includes message.member.
-    assert ('- Results of background jobs and delegations you start do not wake you here; they reach you on your next '
-            'room turn. If your reply depends on one, say it is pending and ask to be called back.') in prompt.splitlines()
+    assert ('- When a background job or delegation you start finishes, an automated post wakes you here; answer it with what happened, what you did, and next steps. If you already reported that result, say so in one line.') in prompt.splitlines()
+
+
+@pytest.mark.asyncio
+async def test_completion_wakes_idle_room_member(lead_room, monkeypatch):
+    runner, authority, service = lead_room
+    rpc, = service.member_rpcs.values()
+    target = _target(runner, authority, rpc.ref)
+    marker = 'idle_member_result'
+    async def model(message, history, session_id, **_kwargs):
+        return _agent_result('Finished: passed; next: review.', history, session_id)
+    monkeypatch.setattr(runner, '_run_agent', model)
+    event = _process_event(authority, rpc.ref, target, marker)
+    assert await runner._deliver_completion_notification('[finished] result', event) is True
+    await asyncio.wait_for(asyncio.shield(authority.sessions[rpc.ref.session_id].task), timeout=8)
+    await async_wait_until(lambda: any(e['kind'] == 'message.member' for e in service._events('room')),
+                           timeout=8, what='completion wake member reply')
+    events = service._events('room')
+    wakes = [e for e in events if e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion']
+    assert len(wakes) == 1 and '@lead' in wakes[0]['payload']['text']
+    assert any(e['kind'] == 'message.member' and e['payload']['text'] == 'Finished: passed; next: review.' for e in events)
+
+
+@pytest.mark.asyncio
+async def test_completion_wake_retry_is_idempotent(lead_room, monkeypatch):
+    runner, authority, service = lead_room
+    rpc, = service.member_rpcs.values()
+    target = _target(runner, authority, rpc.ref)
+    event = _process_event(authority, rpc.ref, target, 'wake_retry')
+    async def model(message, history, session_id, **_kwargs):
+        return _agent_result('Done.', history, session_id)
+    monkeypatch.setattr(runner, '_run_agent', model)
+    for _ in range(2):
+        assert await runner._deliver_completion_notification('[finished] result', dict(event)) is True
+        await asyncio.wait_for(asyncio.shield(authority.sessions[rpc.ref.session_id].task), timeout=8)
+    assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
+               for e in service._events('room')) == 1
+
+
+@pytest.mark.asyncio
+async def test_completion_wake_budget_reopens_after_human_message(lead_room):
+    from gateway.hosted_room_context import post_completion_wake
+    _runner, _authority, service = lead_room
+    store = service.store
+    for index in range(4):
+        post_completion_wake(store, placement=service.placement, room_id='room', handle='lead', run_key=f'cap-{index}')
+    events = service._events('room')
+    assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
+               for e in events) == 3
+    service.send(room_id='room', event_id='human-reopens', payload={'text': 'Checking in', 'thread_id': 'human'})
+    post_completion_wake(store, placement=service.placement, room_id='room', handle='lead', run_key='cap-after-human')
+    assert sum(e['kind'] == 'message.user' and e['actor']['id'] == 'cron:background-completion'
+               for e in service._events('room')) == 4
+
+
+@pytest.mark.asyncio
+async def test_ordinary_session_control_completion_still_resumes(room_member):
+    runner, authority, ref, _actor = room_member
+    target = _target(runner, authority, ref)
+    live = authority.sessions[ref.session_id]
+    live.subscribers['watching'] = _actor
+    event = _process_event(authority, ref, target, 'ordinary_control')
+    assert await runner._deliver_completion_notification('[finished] RESULT_ordinary_control', event) is True
+    await authority._drain(ref)
+    assert len(_notes(authority, target, 'RESULT_ordinary_control')) == 0
 
 
 @pytest.mark.asyncio

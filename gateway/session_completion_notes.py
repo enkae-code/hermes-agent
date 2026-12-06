@@ -159,5 +159,39 @@ async def note_if_unviewed(authority, ref, row):
     if 'plugin_card' in descriptor:  # viewers attached now paint it; a later one hydrates the row
         card = {**descriptor['plugin_card'], 'text': descriptor['display_text']}
         live.event_stream.publish(ref.session_id, card, event_type='plugin.card')
-    authority.pending_results[row['admission_id']] = {'result': {'final_response': '', 'messages': []}, 'usage': {}}
+    if hosted_member:
+        await _post_hosted_completion_wake(authority, live, descriptor)
     return ''
+
+
+async def _post_hosted_completion_wake(authority, live, descriptor):
+    """Best-effort room wake after the durable note is safe."""
+    import asyncio
+    import logging
+    import re
+    from cron.scheduler_delivery_room import _find_room_store, _handle
+    from gateway.hosted_room_context import post_completion_wake
+
+    from gateway.session_viewer_close import _physical_target
+
+    title_row = authority.persistence.sessions.get(_physical_target(authority, live.route))
+    title = getattr(title_row, 'title', None) if title_row is not None else None
+    match = re.fullmatch(r'Group: ([A-Za-z0-9][A-Za-z0-9._:-]*)', str(title or ''))
+    if match is None:
+        return
+    room_id = match.group(1)
+    profile = getattr(live.source, 'profile', None) or authority.profile_id
+    try:
+        store_ref = await asyncio.to_thread(_find_room_store, room_id, profile)
+        if store_ref is None:
+            return
+        def post():
+            with _handle(store_ref) as store:
+                room = store.hosted_rooms.room_state(placement=store_ref[1], room_id=room_id)
+                handles = [member['handle'] for member in room['members'] if member.get('profile') == profile]
+                if len(handles) == 1:
+                    post_completion_wake(store, placement=store_ref[1], room_id=room_id,
+                                         handle=handles[0], run_key=descriptor['identity'])
+        await asyncio.to_thread(post)
+    except Exception:
+        logging.getLogger(__name__).warning('Could not post hosted-room background completion wake', exc_info=True)

@@ -81,6 +81,32 @@ def set_room_context(
         now=hosted_rooms._now(now)))
 
 
+def post_completion_wake(
+    store: Persistence, *, placement: HostedPlacement, room_id: Any, handle: str, run_key: str,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """Wake one room member for a completed background result, at most three times per human turn."""
+    # ponytail: three automated wakes per human turn; a higher cap risks a self-sustaining room loop.
+    actor_id = SCHEDULED_POST_PREFIX + "background-completion"
+    cursor, events = 0, []
+    while True:
+        page = store.hosted_rooms.read_events(placement=placement, room_id=str(room_id), since_seq=cursor)
+        events.extend(page["events"])
+        cursor = page["cursor"]
+        if not page["has_more"]:
+            break
+    human_seq = max((int(event["seq"]) for event in events
+                     if event["kind"] == "message.user" and event.get("actor", {}).get("id") == "desktop"), default=0)
+    wakes = sum(event["kind"] == "message.user" and event.get("actor", {}).get("id") == actor_id
+                and int(event["seq"]) > human_seq for event in events)
+    if wakes >= 3:
+        return None
+    return post_scheduled_message(
+        store, placement=placement, room_id=room_id, job_id="background-completion",
+        job_name="Background job finished (automated)", run_key=run_key,
+        text=f"@{handle} a background job you started has finished. Its result is in your notes: reply with what happened, what you did, and next steps.", now=now)
+
+
 def scheduled_post_kind(actor: Mapping[str, Any] | None) -> str | None:
     """``"post"``/``"notice"`` for a scheduler-authored ``message.user`` actor, else None (the human)."""
     if not isinstance(actor, Mapping) or actor.get("kind") != "user":
