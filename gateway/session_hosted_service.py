@@ -133,8 +133,8 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                     self.wakeup()
                 return True
             except (OSError, ValueError, PersistenceError):
-                if wake.since is None:
-                    wake.since = 0  # no cursor yet: do not bypass a Stop or an intervening reply on retry
+                # ponytail: a Stop or same-seat reply before the first successful cursor read is not observed.
+                continue
         if preparing:
             # ponytail: stop after five failed prepare passes; the durable note survives the hint.
             wake.failures += 1

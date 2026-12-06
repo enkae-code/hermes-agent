@@ -2,7 +2,7 @@
 import asyncio
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -255,6 +255,35 @@ async def test_wake_append_retries_once_without_a_new_admission(lead_room, monke
         return
     await async_wait_until(lambda: any(e['kind'] == 'message.member' and e['payload']['text'] == 'Done.'
                                        for e in service._events('room')), timeout=8, what='retry publishes the room reply')
+    assert len(_wakes(service)) == 1
+
+
+@pytest.mark.asyncio
+async def test_old_stop_does_not_cancel_wake_after_room_read_recovers(lead_room, monkeypatch):
+    runner, authority, service = lead_room
+
+    async def model(message, history, session_id, **_kwargs):
+        return _agent_result('Started.', history, session_id)
+
+    monkeypatch.setattr(runner, '_run_agent', model)
+    await _settle_round(service, '@lead Start the check.')
+    assert await asyncio.to_thread(service.stop, timeout=5)  # drive prepare explicitly
+    service.stop_room('room', cancel_id='old-stop')
+    assert any(e['kind'] == 'room.stop_requested' for e in service._events('room'))
+    binding, = service.bindings()
+    rpc, = service.member_rpcs.values()
+    target = _target(runner, authority, rpc.ref)
+    event = _process_event(authority, rpc.ref, target, 'read_retry')
+    with monkeypatch.context() as outage:
+        read = Mock(side_effect=OSError('temporary room read failure'))
+        outage.setattr(service, '_room', read)
+        assert await runner._deliver_completion_notification('[finished] RESULT_read_retry', event)
+        await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=rpc.ref.session_id),
+                               timeout=8, what='durable note settlement')
+        assert read.call_count == 2
+    assert len(_notes(authority, target, 'read_retry')) == 1
+    assert not _wakes(service)
+    await asyncio.to_thread(service.prepare_room, binding)
     assert len(_wakes(service)) == 1
 
 
