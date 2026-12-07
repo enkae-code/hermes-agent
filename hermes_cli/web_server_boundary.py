@@ -7,7 +7,6 @@ DNS-rebinding Host check and gate decision. ``hermes_cli.web_server`` and
 ``hermes_cli.web_server_chat`` re-export these names, so ``web_server.<name>`` keeps working.
 """
 
-import asyncio
 import ipaddress
 import os
 import re
@@ -15,6 +14,7 @@ import sys
 import urllib.parse
 from typing import Optional
 
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 # Accepted Host values for loopback binds. DNS rebinding TTL-flips an attacker
@@ -330,7 +330,7 @@ class PeerUidGate:
         ):
             await self.app(scope, receive, send)
             return
-        tables = await asyncio.to_thread(_proc_net_tables)
+        tables = await run_in_threadpool(_proc_net_tables)
         if proc_net_socket_uid(client, scope.get("server"), tables) == os.getuid():
             await self.app(scope, receive, send)
             return

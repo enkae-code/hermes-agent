@@ -7,10 +7,15 @@ gate asks the kernel which uid owns the client socket (``/proc/net/tcp{,6}``) an
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import ipaddress
 import os
+import socket
+import threading
 
 import pytest
+
+from tests.waiting import async_wait_until
 
 _TABLE_HEADER = (
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"
@@ -132,6 +137,43 @@ def _set_owner(monkeypatch, boundary, uid: int) -> None:
     """Make /proc report the client socket (127.0.0.1:40000 -> server 127.0.0.1:9119) as owned by *uid*."""
     table = _table(_row(("127.0.0.1", 40000), ("127.0.0.1", 9119), uid))
     monkeypatch.setattr(boundary, "_proc_net_tables", lambda: [table])
+
+
+def test_peer_uid_lookup_survives_default_executor_starvation(serve_app, monkeypatch):
+    """A real loopback request must not queue its UID lookup behind asyncio's default executor."""
+    import httpx
+    import uvicorn
+
+    async def run():
+        release, blocked = threading.Event(), asyncio.Event()
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=1))
+
+        def occupy():
+            loop.call_soon_threadsafe(blocked.set)
+            release.wait(30)
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            host, port = listener.getsockname()
+            monkeypatch.setattr(serve_app.app.state, "bound_port", port, raising=False)
+            server = uvicorn.Server(uvicorn.Config(serve_app.app, lifespan="off", log_level="error"))
+            serving = asyncio.create_task(server.serve(sockets=[listener]))
+            blocker = loop.run_in_executor(None, occupy)
+            try:
+                await async_wait_until(lambda: server.started and blocked.is_set(), what="server up, executor blocked")
+                async with httpx.AsyncClient(
+                    base_url=f"http://{host}:{port}", trust_env=False, timeout=5,
+                    headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN},
+                ) as client:
+                    assert (await client.get("/api/status")).status_code == 200
+            finally:
+                release.set()
+                await blocker
+                server.should_exit = True
+                await asyncio.wait_for(serving, 10)
+
+    asyncio.run(run())
 
 
 def test_http_request_from_foreign_uid_is_refused_before_route(serve_app, monkeypatch):
