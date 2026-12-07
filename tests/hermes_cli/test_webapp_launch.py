@@ -7,6 +7,8 @@ import os
 
 import pytest
 
+from tests.hermes_cli._in_process import in_process_app
+
 
 @pytest.mark.platforms("linux")
 def test_launch_ticket_is_spent_only_over_the_server_users_own_connection(monkeypatch):
@@ -15,6 +17,7 @@ def test_launch_ticket_is_spent_only_over_the_server_users_own_connection(monkey
     refused, and the refusal does not burn the ticket for the operator's browser."""
     from fastapi.testclient import TestClient
     from hermes_cli import web_server as server
+    from hermes_cli import web_server_boundary
     from hermes_cli.web_routers import webapp
 
     monkeypatch.setattr(server.app.state, "ui_surface", "webapp", raising=False)
@@ -22,10 +25,12 @@ def test_launch_ticket_is_spent_only_over_the_server_users_own_connection(monkey
     monkeypatch.setattr(server.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(server.app.state, "webapp_window_tickets", {}, raising=False)
     monkeypatch.setattr(server, "_SESSION_TOKEN", "a" * 43)
-    client = TestClient(server.app, base_url="http://127.0.0.1")
+    client = TestClient(server.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50123))
     headers = {"Origin": "http://127.0.0.1", "X-Hermes-Window-Ticket": webapp.mint_launch_ticket(server.app.state)}
 
     own_uid = os.getuid()  # windows-footgun: ok — platforms("linux") test
+    # Admit the synthetic socket at the outer gate so both calls exercise the ticket-specific check.
+    monkeypatch.setattr(web_server_boundary, "proc_net_socket_uid", lambda *_: own_uid)
     monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: own_uid + 1)
     stolen = client.post("/webapp/window-session", headers=headers)
     assert stolen.status_code == 403 and "a" * 43 not in stolen.text
@@ -79,6 +84,7 @@ def test_a_link_for_the_user_to_open_by_hand_spends_once_without_a_peer_check(mo
 
     from fastapi.testclient import TestClient
     from hermes_cli import web_server as server
+    from hermes_cli import web_server_boundary
     from hermes_cli.web_routers import webapp
 
     monkeypatch.setattr(server.app.state, "ui_surface", "webapp", raising=False)
@@ -90,7 +96,9 @@ def test_a_link_for_the_user_to_open_by_hand_spends_once_without_a_peer_check(mo
         raise AssertionError("a printed launch ticket consulted the peer check")
 
     monkeypatch.setattr(webapp, "_peer_is_server_user", peer_check)
-    client = TestClient(server.app, base_url="http://127.0.0.1")
+    # The printed ticket skips the route-specific peer check, not the listener gate.
+    monkeypatch.setattr(web_server_boundary, "proc_net_socket_uid", lambda *_: os.getuid())  # windows-footgun: ok — lookup runs only on Linux
+    client = TestClient(server.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50123))
 
     def redeem(ticket):
         return client.post("/webapp/window-session", headers={"Origin": "http://127.0.0.1",
@@ -192,7 +200,7 @@ def test_a_handoff_page_keeps_the_credential_out_of_every_url(monkeypatch, page)
     monkeypatch.setattr(server.app.state, "auth_required", False, raising=False)
     monkeypatch.setattr(server.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(server, "_SESSION_TOKEN", "a" * 43)
-    served = TestClient(server.app, base_url="http://127.0.0.1").get(page)
+    served = TestClient(in_process_app(server.app), base_url="http://127.0.0.1").get(page)
     assert served.status_code == 200
     assert "hermes-session" not in served.text, "the page navigates with the credential in the URL"
     assert "sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token)" \
@@ -228,7 +236,7 @@ def _launch_link(tmp_path, monkeypatch):
     raw = json.dumps({"protocol": 1, "verb": "webapp-launch", "id": 1, "params": {}}).encode()
     answer = json.loads(runner.session_control_server.handle_request_line(raw, "same-user"))
     assert answer["ok"], answer
-    return TestClient(server.app, base_url="http://127.0.0.1"), answer["result"]
+    return TestClient(server.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50123)), answer["result"]
 
 
 def _spend(client, link):
@@ -245,10 +253,12 @@ def test_under_wsl_the_launch_link_is_printed_and_the_windows_browser_spends_it(
     reach that port. Nothing identifies the user's own browser, so, as on macOS, ``hermes webapp`` gets
     a link marked private, to print for the user to open by hand, and that link spends without the
     peer check instead of being refused every time."""
+    from hermes_cli import web_server_boundary
     from hermes_cli.web_routers import webapp
 
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: True)
     monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: 0)  # WSL's localhost relay
+    monkeypatch.setattr(web_server_boundary, "proc_net_socket_uid", lambda *_: 0)
     client, link = _launch_link(tmp_path, monkeypatch)
     assert link["private"] is True
     spent = _spend(client, link)
@@ -261,10 +271,12 @@ def test_native_linux_keeps_the_peer_check_on_the_launch_link(tmp_path, monkeypa
     the link itself, and a connection another user owns cannot spend it."""
     import os
 
+    from hermes_cli import web_server_boundary
     from hermes_cli.web_routers import webapp
 
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: False)
     monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: os.getuid() + 1)  # windows-footgun: ok — platforms("linux") test
+    monkeypatch.setattr(web_server_boundary, "proc_net_socket_uid", lambda *_: os.getuid())  # windows-footgun: ok — platforms("linux") test
     client, link = _launch_link(tmp_path, monkeypatch)
     assert link["private"] is False
     assert _spend(client, link).status_code == 403

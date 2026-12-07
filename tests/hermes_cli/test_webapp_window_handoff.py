@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.hermes_cli._in_process import in_process_app
+
 
 @pytest.fixture
 def local_webapp(monkeypatch):
@@ -15,7 +17,7 @@ def local_webapp(monkeypatch):
     monkeypatch.setattr(server.app.state, "webapp_window_tickets", {}, raising=False)
     monkeypatch.setattr(server, "_SESSION_TOKEN", "a" * 43)
     monkeypatch.setattr("hermes_cli.dashboard_auth.prefix.resolve_public_url", lambda: "")
-    return server, TestClient(server.app, base_url="http://127.0.0.1")
+    return server, TestClient(in_process_app(server.app), base_url="http://127.0.0.1")
 
 
 @pytest.mark.parametrize("public_url", ["", "http://localhost", "http://127.0.0.1:8080"])

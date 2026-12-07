@@ -18,6 +18,7 @@ from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.cookies import SESSION_AT_COOKIE
 from hermes_cli.dashboard_auth.token_auth import clear_token_routes, register_token_route
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+from tests.hermes_cli._in_process import in_process_app
 
 ACTIVATE = "/api/dashboard/agent-plugins/activate"
 
@@ -49,7 +50,7 @@ def backend(tmp_path, monkeypatch):
     plugins._reset_plugin_managers_for_tests()
     register_provider(StubAuthProvider())
     register_token_route("/api/gateway/drain")
-    client = TestClient(web_server.app, base_url="http://127.0.0.1:9231")
+    client = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1:9231")
 
     def send_to_app(request, timeout=None):
         # Replace only the network transport. The notifier builds its real request,

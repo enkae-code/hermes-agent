@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hermes_cli.web_session_sockets import GATEWAY_SOCKET
+from tests.hermes_cli._in_process import in_process_app
 
 _MINT = "/api/webapp/socket-ticket?socket=gateway"
 
@@ -26,7 +27,7 @@ def webapp(monkeypatch, tmp_path):
     monkeypatch.setattr(server.app.state, "auth_required", False, raising=False)
     monkeypatch.setattr(server.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(server, "_SESSION_TOKEN", _TOKEN)
-    return server, TestClient(server.app, base_url="http://127.0.0.1")
+    return server, TestClient(in_process_app(server.app), base_url="http://127.0.0.1")
 
 
 def _socket(ticket):

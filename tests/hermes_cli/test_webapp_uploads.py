@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from hermes_cli import profiles, staged_uploads, web_server
 from hermes_cli.web_routers import uploads
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES, mark_named_profile_deleted
+from tests.hermes_cli._in_process import in_process_app
 
 
 _SESSION_HEADER = "X-Hermes-Session-Token"
@@ -37,7 +38,7 @@ def _client(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
     # The loopback Webapp: the only surface that serves the browser's file routes.
     monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
-    return TestClient(web_server.app, base_url="http://127.0.0.1")
+    return TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1")
 
 
 def _docx_upload(text: str) -> bytes:

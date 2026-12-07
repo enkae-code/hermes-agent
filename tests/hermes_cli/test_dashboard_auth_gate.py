@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from hermes_cli import web_server
+from tests.hermes_cli._in_process import in_process_app
 
 
 # ---------------------------------------------------------------------------
@@ -406,7 +407,7 @@ def test_desktop_ssh_backend_serves_session_token_requests_despite_public_url(mo
             open_browser=False, allow_public=False,
             ssh_session_token=ssh_token,
         )
-        client = TestClient(web_server.app, base_url="http://127.0.0.1")
+        client = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1")
         with_token = client.get("/api/profiles", headers={"X-Hermes-Session-Token": ssh_token})
         assert with_token.status_code == 200, with_token.text
         without_token = client.get("/api/profiles")
@@ -459,7 +460,7 @@ def test_windows_ssh_spawned_backend_serves_session_token_despite_public_url(mon
             host="127.0.0.1", port=0, open_browser=False, allow_public=False,
             ssh_session_token=ssh_token, ssh_owner_nonce="0123456789abcdef",
         )
-        client = TestClient(web_server.app, base_url="http://127.0.0.1")
+        client = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1")
         reply = client.get("/api/profiles", headers={"X-Hermes-Session-Token": ssh_token})
         assert reply.status_code == 200, reply.text
     finally:

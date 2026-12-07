@@ -14,6 +14,7 @@ import plugins.dashboard_auth.basic as basic_plugin
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.routes import _reset_password_rate_limit
+from tests.hermes_cli._in_process import in_process_app
 
 LAN = "http://192.168.50.220:9130"
 SECRET = "hunter2-bot-token"
@@ -107,7 +108,7 @@ def test_loopback_dashboard_gates_detail_on_the_session_token(gated, monkeypatch
     # No sign-in gate on a loopback bind: the SPA's injected session token is the credential.
     for key, value in (("bound_host", "127.0.0.1"), ("auth_required", False)):
         monkeypatch.setattr(web_server.app.state, key, value, raising=False)
-    client = TestClient(web_server.app, base_url="http://127.0.0.1:9130")
+    client = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1:9130")
     anonymous = client.get("/api/status")
     assert anonymous.status_code == 200
     assert SECRET not in anonymous.text

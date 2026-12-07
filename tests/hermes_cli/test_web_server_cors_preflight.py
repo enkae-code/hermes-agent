@@ -19,6 +19,7 @@ from hermes_cli import web_server
 
 pytest.importorskip("starlette.testclient")
 from starlette.testclient import TestClient
+from tests.hermes_cli._in_process import in_process_app
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def client(monkeypatch):
     monkeypatch.delenv("HERMES_DESKTOP_DEV_SERVER", raising=False)
     monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(web_server.app.state, "bound_port", 8092, raising=False)
-    return TestClient(web_server.app, base_url="http://127.0.0.1:8092")
+    return TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1:8092")
 
 
 # ---- CORS preflight (OPTIONS) must not be blocked by auth ------------

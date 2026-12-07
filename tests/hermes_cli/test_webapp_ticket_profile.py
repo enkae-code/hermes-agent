@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.hermes_cli._in_process import in_process_app
 
 _TOKEN = "b" * 43
 
@@ -44,7 +45,7 @@ def two_profiles(monkeypatch, tmp_path):
     monkeypatch.setattr(server.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(server, "_SESSION_TOKEN", _TOKEN)
     monkeypatch.setattr(server, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
-    yield TestClient(server.app, base_url="http://127.0.0.1"), {"default": launch, "beta": beta}
+    yield TestClient(in_process_app(server.app), base_url="http://127.0.0.1"), {"default": launch, "beta": beta}
 
 
 def _ask(client, method, params, profile=None):

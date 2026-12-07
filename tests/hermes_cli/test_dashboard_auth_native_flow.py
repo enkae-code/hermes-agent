@@ -37,6 +37,7 @@ from hermes_cli.dashboard_auth import native_flow
 from hermes_cli.dashboard_auth.base import ProviderError, Session
 from hermes_constants import get_hermes_home
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+from tests.hermes_cli._in_process import in_process_app
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +430,7 @@ def test_status_loopback_mode_has_no_auth_flows():
     prev_required = getattr(web_server.app.state, "auth_required", None)
     web_server.app.state.auth_required = False
     try:
-        client = TestClient(web_server.app, base_url="http://127.0.0.1:8080")
+        client = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1:8080")
         body = client.get("/api/status").json()
         assert body["auth_required"] is False
         assert body["auth_flows"] == []

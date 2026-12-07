@@ -24,6 +24,7 @@ from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.cookies import SESSION_AT_COOKIE
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+from tests.hermes_cli._in_process import in_process_app
 
 
 @pytest.fixture
@@ -471,7 +472,7 @@ def loopback_app():
     prev_required = getattr(web_server.app.state, "auth_required", None)
     web_server.app.state.bound_host = None
     web_server.app.state.auth_required = False
-    client = TestClient(web_server.app, base_url="http://127.0.0.1")
+    client = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1")
     yield client
     clear_providers()
     web_server.app.state.bound_host = prev_host
