@@ -385,20 +385,20 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     def _resolve_enabled_toolsets_for_source(
         self, user_config: dict, source: SessionSource, platform_key: str,
     ) -> list:
-        """Enabled toolsets for an agent run, honoring an adapter ``toolsets_for_source()`` override
-        validated through the SAME ``_get_platform_tools`` path (unknown / platform-restricted
-        toolsets dropped, not trusted)."""
-        from tools.toolsets import _get_platform_tools
+        """Enabled toolsets for an agent run. An adapter ``toolsets_for_source()`` list is exhaustive and goes
+        through ``_get_platform_tools`` (unknown/restricted dropped); unnamed plugin/MCP/context_engine stay off."""
+        from tools.toolsets import _get_platform_tools, _plugin_toolset_view
         try:
             adapter = self._delivery_adapter_for(source)
             override = adapter.toolsets_for_source(source) if adapter is not None else None
         except Exception:
             override = None
-        if isinstance(override, list):
-            pts = dict(user_config.get("platform_toolsets") or {})
-            pts[platform_key] = [str(x) for x in override]
-            user_config = {**user_config, "platform_toolsets": pts}
-        return sorted(_get_platform_tools(user_config, platform_key))
+        if not isinstance(override, list):
+            return sorted(_get_platform_tools(user_config, platform_key))
+        named = [str(x) for x in override]
+        cfg = {**user_config, "platform_toolsets": {**(user_config.get("platform_toolsets") or {}), platform_key: named},
+               "known_plugin_toolsets": {**(user_config.get("known_plugin_toolsets") or {}), platform_key: sorted(_plugin_toolset_view()[0])}}
+        return sorted(_get_platform_tools(cfg, platform_key, include_default_mcp_servers=False) - ({"context_engine"} - set(named)))
 
     def _resolve_turn_toolsets(self, user_config: dict, source: SessionSource, platform_key: str):
         """``(enabled_toolsets, disabled_toolsets)`` for an agent run on ``source``."""

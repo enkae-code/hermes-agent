@@ -138,6 +138,53 @@ class TestGatewayResolveEnabledToolsetsForSource:
         # discord_admin is platform-restricted to discord — must be dropped.
         assert "discord_admin" not in res
 
+    def test_override_excludes_unnamed_plugin_and_mcp_toolsets(self, monkeypatch):
+        from tools import toolsets
+
+        plugin_keys = {"plugin_alpha", "plugin_beta"}
+        monkeypatch.setattr(toolsets, "_plugin_toolset_view", lambda: (plugin_keys, {}))
+        config = {
+            **BASE_CONFIG,
+            "mcp_servers": {
+                "desktop": {"url": "http://127.0.0.1:7310"},
+                "notes": {"url": "http://127.0.0.1:7311"},
+            },
+        }
+        original_platform = {key: list(value) for key, value in config["platform_toolsets"].items()}
+        original_mcp = dict(config["mcp_servers"])
+
+        def resolve(override):
+            adapter = _make_adapter({"route": {"secret": "x", "toolsets": override}})
+            return GatewayRunner._resolve_enabled_toolsets_for_source(
+                _make_runner(adapter), config, _Src("webhook:route:d"), "webhook"
+            )
+
+        named = resolve(["terminal", "plugin_alpha", "desktop"])
+        assert {"terminal", "plugin_alpha", "desktop"} <= set(named)
+        assert not ({"plugin_beta", "notes"} & set(named))
+        terminal_only = resolve(["terminal"])
+        assert "terminal" in terminal_only
+        assert not ({"plugin_alpha", "plugin_beta", "desktop", "notes"} & set(terminal_only))
+        assert not ({"plugin_alpha", "plugin_beta", "desktop", "notes"} & set(resolve([])))
+        inherited = resolve(None)
+        assert {"plugin_alpha", "plugin_beta", "desktop", "notes"} <= set(inherited)
+        assert config["platform_toolsets"] == original_platform
+        assert config["mcp_servers"] == original_mcp
+
+    def test_override_drops_context_engine_unless_named(self, monkeypatch):
+        config = {**BASE_CONFIG, "context": {"engine": "lcm"}}
+
+        def resolve(override):
+            adapter = _make_adapter({"route": {"secret": "x", "toolsets": override}})
+            return GatewayRunner._resolve_enabled_toolsets_for_source(
+                _make_runner(adapter), config, _Src("webhook:route:d"), "webhook"
+            )
+
+        assert "web" in resolve(["web"]) and "context_engine" not in resolve(["web"])
+        assert "context_engine" in resolve(["web", "context_engine"])
+        assert "context_engine" not in resolve([])
+        assert "context_engine" in resolve(None)
+
     def test_no_override_uses_platform_resolution(self):
         wa = _make_adapter({"plain": {"secret": "x"}})
         gr = _make_runner(wa)
