@@ -90,16 +90,19 @@ def test_inbound_bot_mode_bit_denies_injection_and_dispatch(tmp_path, monkeypatc
     agent.tools = [{"type": "function", "function": {"name": MESSAGE_AGENT_TOOL_NAME}}]
     assert ensure_message_agent_tool(agent) is False
     assert agent.valid_tool_names == set()
-    assert "unavailable to bot turns" in json.loads(
-        message_agent_tool(target="researcher", message="no", agent=agent)
-    )["error"]
-
     human = _FakeAgent(home, title="Bot Chat")
     assert ensure_message_agent_tool(human) is True
-
     send = lambda *args, **kwargs: pytest.fail("bot turn attempted dispatch")
     monkeypatch.setattr("bots.dm_chain.send_gated", send)
     monkeypatch.setattr("bots.dm_coordination.cancel_own_delivery", send)
+    from tools.message_agent_tool import message_agent_authorized
+    assert message_agent_authorized(agent) is False
+    assert "unavailable to bot turns" in json.loads(
+        message_agent_tool(target="researcher", message="no", agent=agent)
+    )["error"]
+    assert "unavailable to bot turns" in json.loads(
+        message_agent_tool(cancel="delivery-1", agent=agent)
+    )["error"]
 
 
 def test_injects_only_into_bot_chat_on_managed_install(tmp_path):

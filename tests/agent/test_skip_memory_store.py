@@ -135,8 +135,18 @@ def test_inbound_bot_cannot_load_store_even_with_an_explicit_memory_selection(
     )
     agent = _make_agent(
         monkeypatch, enabled_toolsets=["memory"], bot_turn=True,
+        skip_context_files=False, skip_memory=False, prefill_messages=[{"role": "user", "content": "marker"}],
     )
     assert agent._memory_store is None
     assert agent._memory_manager is None
     assert provider_resolutions == []
-    assert agent.tools == []
+    assert agent.enabled_toolsets == []
+    assert agent.skip_context_files is True
+    assert agent.prefill_messages == []
+    control = _make_agent(
+        monkeypatch, enabled_toolsets=["memory"], skip_context_files=False, skip_memory=False,
+        prefill_messages=[{"role": "user", "content": "marker"}],
+    )
+    assert control.bot_turn is False
+    assert control.skip_context_files is False
+    assert control.prefill_messages == [{"role": "user", "content": "marker"}]

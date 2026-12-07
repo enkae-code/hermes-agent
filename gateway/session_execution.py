@@ -164,7 +164,7 @@ class GatewaySessionAgentMixin:
         from gateway.session_policy import policy_for_source
         from gateway.session_worker_construct import session_prefill
         policy = policy_for_source(runner, src)
-        is_bot = bool(getattr(src, "is_bot", False))
+        is_bot = getattr(src, "is_bot", False) is True
         enabled_toolsets = [] if is_bot else ctx.enabled_toolsets
         return ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
@@ -202,7 +202,7 @@ class GatewaySessionAgentMixin:
         ctx = self._ctx
         runner = self._runner
         skip_context_files = self._skip_context_files(platform_key)
-        is_bot = bool(getattr(ctx.source, "is_bot", False))
+        is_bot = getattr(ctx.source, "is_bot", False) is True
         enabled_toolsets = [] if is_bot else ctx.enabled_toolsets
         skip_context_files = skip_context_files or is_bot
         sig = runner._agent_config_signature(

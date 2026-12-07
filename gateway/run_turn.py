@@ -398,7 +398,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         named = [str(x) for x in override]
         cfg = {**user_config, "platform_toolsets": {**(user_config.get("platform_toolsets") or {}), platform_key: named},
                "known_plugin_toolsets": {**(user_config.get("known_plugin_toolsets") or {}), platform_key: sorted(_plugin_toolset_view()[0])}}
-        return sorted(_get_platform_tools(cfg, platform_key, include_default_mcp_servers=False) - ({"context_engine"} - set(named)))
+        return sorted(_get_platform_tools(cfg, platform_key, include_default_mcp_servers=False, exhaustive=True) - ({"context_engine"} - set(named)))
 
     def _resolve_turn_toolsets(self, user_config: dict, source: SessionSource, platform_key: str):
         """``(enabled_toolsets, disabled_toolsets)`` for an agent run on ``source``."""

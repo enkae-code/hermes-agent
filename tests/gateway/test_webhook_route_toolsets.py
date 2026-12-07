@@ -165,7 +165,7 @@ class TestGatewayResolveEnabledToolsetsForSource:
         terminal_only = resolve(["terminal"])
         assert "terminal" in terminal_only
         assert not ({"plugin_alpha", "plugin_beta", "desktop", "notes"} & set(terminal_only))
-        assert not ({"plugin_alpha", "plugin_beta", "desktop", "notes"} & set(resolve([])))
+        assert resolve([]) == []
         inherited = resolve(None)
         assert {"plugin_alpha", "plugin_beta", "desktop", "notes"} <= set(inherited)
         assert config["platform_toolsets"] == original_platform

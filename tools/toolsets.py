@@ -870,14 +870,14 @@ def _explicit_toolsets(
     return enabled
 
 
-def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_configured: bool) -> set[str]:
+def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_configured: bool, exhaustive: bool = False) -> set[str]:
     """Enabled set inferred from composite names by reverse-mapping tool names (only while no explicit list is
     saved). ``x_search`` is not in any composite, so inject it when xAI creds exist and exempt it from default-off."""
 
     all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
     default_off = _default_off_toolsets(platform, explicitly_configured)
-    if _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
+    if not exhaustive and _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
         enabled.add("x_search")
         default_off.discard("x_search")
     return enabled - default_off
@@ -925,7 +925,7 @@ def _coerce_platform_toolsets_value(value, platform: str):
     return value
 
 
-def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_servers: bool = True) -> set[str]:
+def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_servers: bool = True, exhaustive: bool = False) -> set[str]:
     """Resolve which individual toolset names are enabled for a platform."""
     platform_toolsets = config.get("platform_toolsets") or {}
     toolset_names = _coerce_platform_toolsets_value(platform_toolsets.get(platform), platform)
@@ -970,15 +970,16 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     if any(ts in explicit_known_keys for ts in toolset_names):
         enabled_toolsets = _explicit_toolsets(toolset_names, explicit_known_keys, config, platform, explicitly_configured)
     else:
-        enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
+        enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured, exhaustive=exhaustive)
 
-    _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
-    if plugin_ts_keys:
-        enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
+    if not exhaustive:
+        _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
+        if plugin_ts_keys:
+            enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
     # Context-engine tools are runtime-provided, not in any static composite: keep them for a non-default
     # engine even after an explicit save. An explicit EMPTY list means none, unless ``context_engine`` is added by hand.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
+    if _context_engine_active(config) and (not exhaustive or "context_engine" in toolset_names) and not (explicitly_configured and not toolset_names):
         enabled_toolsets.add("context_engine")
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
@@ -990,7 +991,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
     # empty) is authoritative, so a later disable cannot silently re-enable it.
-    if not explicitly_configured and "kanban" in (config.get("toolsets") or []):
+    if not exhaustive and not explicitly_configured and "kanban" in (config.get("toolsets") or []):
         enabled_toolsets.add("kanban")
 
     # agent.disabled_toolsets is a global suppression list (#86661) and runs LAST so it overrides everything
