@@ -222,6 +222,10 @@ This is the reverse direction and is less documented elsewhere, but it's what yo
 
 On **Windows 11 22H2+ with mirrored mode enabled**, there is nothing to do. A process in WSL that binds to `0.0.0.0:8080` (or even `127.0.0.1:8080`) is reachable from a Windows browser at `http://localhost:8080`. WSL publishes the bind back to the host automatically.
 
+:::note Dashboard without sign-in on WSL
+A loopback dashboard with no sign-in only answers connections it can trace to your own Linux account or to WSL's NAT localhost relay. In mirrored mode the Windows browser's connection has no Linux owner, so the dashboard refuses it (HTTP 403). Use NAT localhost forwarding, or bind to a non-loopback address with a [username/password provider](./features/web-dashboard.md#usernamepassword-provider-no-oauth-idp) so the dashboard asks you to sign in. Because WSL interop lets any account in the distro start a Windows program, use sign-in as well if the distro has other untrusted accounts.
+:::
+
 On **NAT mode** (Windows 10 / older Windows 11), the default "localhost forwarding" in WSL2 will generally forward Linux-side `127.0.0.1` binds to Windows `localhost`, so a Hermes service started with `--host 127.0.0.1` is usually reachable as `http://localhost:PORT` from Windows. If it isn't:
 
 - Bind to `0.0.0.0` explicitly inside WSL.

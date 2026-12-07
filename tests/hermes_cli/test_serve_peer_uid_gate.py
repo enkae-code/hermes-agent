@@ -272,6 +272,8 @@ def test_native_linux_refuses_root_and_unattributed_peers(serve_app, monkeypatch
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
 
+    monkeypatch.setattr(os, "getuid", lambda: 4242)  # a non-root server, whoever runs the suite
+
     client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
     headers = {serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN}
     for uid in (0, None):
@@ -279,16 +281,18 @@ def test_native_linux_refuses_root_and_unattributed_peers(serve_app, monkeypatch
         assert client.get("/api/status", headers=headers).status_code == 403
 
 
+@pytest.mark.platforms("linux")
 def test_wsl_admits_the_relay_but_not_another_linux_account(serve_app, monkeypatch):
     """Under WSL2 the Windows browser's connection belongs to root (the localhost relay)."""
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
 
+    monkeypatch.setattr(os, "getuid", lambda: 4242)  # uid 0 must pass as the relay, not as the owner
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: True)
     client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
     headers = {serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN}
     # relay (root): admitted; unattributed peer or another Linux account: refused
-    for uid, status in ((0, 200), (None, 403), (os.getuid() + 1, 403)):
+    for uid, status in ((0, 200), (None, 403), (4243, 403)):
         monkeypatch.setattr(boundary, "proc_net_socket_uid", lambda *_, uid=uid: uid)
         assert client.get("/api/status", headers=headers).status_code == status
 
