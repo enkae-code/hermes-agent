@@ -2029,15 +2029,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Run the agent; returns the full run_conversation result dict.
-
-        Keys: "final_response", "messages", "api_calls", "completed"."""
+        """Run the agent; returns the run_conversation dict ("final_response", "messages", "api_calls", "completed")."""
         if self._get_proxy_url():
-            if getattr(source, "is_bot", False) is True:
-                from gateway.session_results import record_unexecuted_failure
-                return record_unexecuted_failure(
-                    "Bot turns cannot use the upstream proxy because actor provenance is not forwarded."
-                )
+            from gateway.session_results import execution_result, record_unexecuted_failure
+            if getattr(source, "is_bot", False) is True:  # the proxy does not forward actor provenance
+                return record_unexecuted_failure("Bot turns cannot use the upstream proxy because actor provenance is not forwarded.")
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,
@@ -2045,7 +2041,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
             # The remote turn is this admission's executed turn (``TurnRunner.run_sync`` records
             # the local one): without it a finite run would settle as a no-execution refusal.
-            from gateway.session_results import execution_result
             captured = execution_result.get()
             if captured is not None and 'result' not in captured:
                 captured['result'] = result

@@ -3158,6 +3158,8 @@ def _compression_child_source(agent: Any, parent_session_id: str) -> str:
         return source
     from agent.session_source import session_source_for
     return session_source_for(getattr(agent, "platform", None))
+
+
 def _publish_rotated_compaction(
     agent: Any, messages: list, compressed: list, *, new_system_prompt: str, lease: _CompressionLease,
     old_session_id: str, compressed_user_turn_outcome: str,
@@ -3197,9 +3199,7 @@ def _publish_rotated_compaction(
     new_session_id = mint_session_id()
     from agent.context_compressor import _DB_PERSISTED_MARKER
     from approval.yolo import with_session_yolo
-    persisted_prompt = (store.sessions.get(old_session_id).system_prompt if store is not None
-                        else agent._session_db.get_session(old_session_id).get("system_prompt")) if getattr(
-                            agent, "bot_turn", False) is True else new_system_prompt
+    persisted_prompt = new_system_prompt if getattr(agent, "bot_turn", False) is not True else (store.sessions.get(old_session_id).system_prompt if store is not None else agent._session_db.get_session(old_session_id).get("system_prompt"))  # bots never replace the stored prompt
     child = dict(
         source=_compression_child_source(agent, old_session_id), model=agent.model,
         model_config=with_session_yolo(agent._session_init_model_config, old_session_id),
@@ -3605,8 +3605,7 @@ def _commit_compaction(
                 # re-baseline transcript handling.
                 compacted_in_place = True
                 # In-place still updates the current row's prompt; rotation published it atomically above.
-                if getattr(agent, "bot_turn", False) is not True:
-                    (store.sessions if store is not None else agent._session_db).update_system_prompt(agent.session_id, new_system_prompt)
+                if getattr(agent, "bot_turn", False) is not True: (store.sessions if store is not None else agent._session_db).update_system_prompt(agent.session_id, new_system_prompt)
                 agent._last_flushed_db_idx = 0
             else:
                 # Bind old_session_id first: it is the rollback key in the handler below.
