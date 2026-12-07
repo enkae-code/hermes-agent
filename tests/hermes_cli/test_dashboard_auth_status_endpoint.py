@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
+from tests.hermes_cli._in_process import in_process_app
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
 
@@ -48,7 +49,7 @@ def loopback_client():
     web_server.app.state.bound_host = "127.0.0.1"
     web_server.app.state.bound_port = 8080
     web_server.app.state.auth_required = False
-    client = TestClient(web_server.app, base_url="http://127.0.0.1:8080")
+    client = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1:8080")
     yield client
     web_server.app.state.bound_host = prev_host
     web_server.app.state.bound_port = prev_port
@@ -138,7 +139,9 @@ def test_status_reports_a_webapp_that_is_not_up_without_an_address(gated_client,
 
 
 def test_status_omits_the_webapp_on_a_local_dashboard(loopback_client, hosted_webapp):
-    body = loopback_client.get("/api/status").json()
+    resp = loopback_client.get("/api/status")
+    assert resp.status_code == 200
+    body = resp.json()
     assert "webapp_url" not in body and "webapp_state" not in body
 
 

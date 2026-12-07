@@ -325,9 +325,6 @@ class PeerUidGate:
             scope["type"] not in ("http", "websocket")
             or scope.get("hermes_in_process")  # set only by the in-process self-test; never by a socket
             or sys.platform != "linux"
-            # Under WSL2 the Windows browser arrives through WSL's root-owned localhost relay, so no
-            # owner is identifiable (same policy as the webapp launch link); checking would lock it out.
-            or hermes_constants.is_wsl()
             or getattr(scope["app"].state, "auth_required", False)
         ):
             await self.app(scope, receive, send)
@@ -350,7 +347,10 @@ class PeerUidGate:
         uid = await run_in_threadpool(
             lambda: proc_net_socket_uid(client, server, _proc_net_tables())
         )
-        if uid == os.getuid():  # windows-footgun: ok — only reached when sys.platform == "linux"
+        # Under WSL2 the Windows browser arrives through WSL's root-owned localhost relay (uid 0), or
+        # in mirrored networking with no Linux socket at all (None), so its owner is not
+        # identifiable; only a peer positively owned by another Linux account is refused there.
+        if uid == os.getuid() or (uid in (0, None) and hermes_constants.is_wsl()):  # windows-footgun: ok — Linux only
             await self.app(scope, receive, send)
             return
         await self._refuse(scope, receive, send)

@@ -13,6 +13,8 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
+from tests.hermes_cli._in_process import in_process_app
+
 
 @pytest.fixture()
 def client(monkeypatch):
@@ -273,7 +275,7 @@ def webapp_tab(monkeypatch):
     for key, value in (("ui_surface", "webapp"), ("auth_required", False), ("bound_host", "127.0.0.1"),
                        ("trusted_public_hosts", frozenset())):
         monkeypatch.setattr(web_server.app.state, key, value, raising=False)
-    tab = TestClient(web_server.app, base_url="http://127.0.0.1:9120", raise_server_exceptions=False)
+    tab = TestClient(in_process_app(web_server.app), base_url="http://127.0.0.1:9120", raise_server_exceptions=False)
     tab.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
     yield tab
     tab.close()

@@ -143,6 +143,7 @@ def serve_app(monkeypatch):
     monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)
     monkeypatch.setattr(ws, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
+    monkeypatch.setattr("hermes_constants.is_wsl", lambda: False)
     return ws
 
 
@@ -246,10 +247,12 @@ def test_non_loopback_peer_of_loopback_listener_is_checked(serve_app, monkeypatc
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
 
-    _set_owner(monkeypatch, boundary, os.getuid() + 1)
     client = TestClient(serve_app.app, client=("192.0.2.7", 40000), base_url="http://127.0.0.1:9119")
-    resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
-    assert resp.status_code == 403
+    headers = {serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN}
+    for uid, status in ((os.getuid() + 1, 403), (os.getuid(), 200)):
+        table = _table(_row(("127.0.0.1", 9119), ("192.0.2.7", 40000), 0), _row(("192.0.2.7", 40000), ("127.0.0.1", 9119), uid))
+        monkeypatch.setattr(boundary, "_proc_net_tables", lambda table=table: [table])
+        assert client.get("/api/status", headers=headers).status_code == status
 
 
 @pytest.mark.platforms("linux")
@@ -264,16 +267,18 @@ def test_missing_peer_of_loopback_listener_is_refused(serve_app, monkeypatch):
 
 
 @pytest.mark.platforms("linux")
-def test_wsl_relay_peer_is_not_checked(serve_app, monkeypatch):
-    """Under WSL2 the Windows browser's connection belongs to root (the localhost relay)."""
+def test_wsl_admits_the_relay_but_not_another_linux_account(serve_app, monkeypatch):
+    """Under WSL2 the Windows browser's connection belongs to root (the localhost relay) or has no Linux socket."""
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: True)
-    monkeypatch.setattr(boundary, "proc_net_socket_uid", lambda *_: 0)
     client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
-    resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
-    assert resp.status_code == 200
+    headers = {serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN}
+    # relay (root), mirrored mode (no Linux socket): admitted; another Linux account: still refused
+    for uid, status in ((0, 200), (None, 200), (os.getuid() + 1, 403)):
+        monkeypatch.setattr(boundary, "proc_net_socket_uid", lambda *_, uid=uid: uid)
+        assert client.get("/api/status", headers=headers).status_code == status
 
 
 @pytest.mark.platforms("linux")
