@@ -76,7 +76,31 @@ def _blocked_session(provider_url, store):
         return _agent(provider_url, store).run_conversation(f"look up {SECRET}", conversation_history=[], task_id="t")
 
 
-def test_bot_turn_skips_pre_llm_context_and_veto_only(provider_url, tmp_path, monkeypatch):
+def test_bot_cold_restore_does_not_adopt_or_repin_human_prefix(provider_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        human = _agent(provider_url, store)
+        human.run_conversation("seed human prompt", conversation_history=[], task_id="t")
+        record = store.sessions.get("s-block")
+        original_prompt, original_pin = record.system_prompt, record.tool_pin
+        assert original_prompt
+
+        bot = _agent(provider_url, store, bot_turn=True)
+        bot.run_conversation("bot request", conversation_history=[{"role": "user", "content": "prior"}], task_id="t")
+        bot_wire = json.dumps(_Provider.chat_requests[-1]["messages"])
+        assert original_prompt not in bot_wire
+        assert store.sessions.get("s-block").system_prompt == original_prompt
+        assert store.sessions.get("s-block").tool_pin == original_pin
+
+        resumed = _agent(provider_url, store)
+        resumed.run_conversation("human resumes", conversation_history=[{"role": "user", "content": "prior"}], task_id="t")
+        assert original_prompt in json.dumps(_Provider.chat_requests[-1]["messages"])
+    finally:
+        store.close()
+
+
+
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     from hermes_cli.plugins import invoke_hook as original_invoke_hook
 

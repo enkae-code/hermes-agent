@@ -121,6 +121,8 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
     A restored ``_cached_system_prompt`` is parsed instead of re-running plugin
     code; a render that raises at a rebuild boundary keeps the previous bytes
     (stashed by ``invalidate_system_prompt``) instead of silently vanishing."""
+    if getattr(agent, "bot_turn", False) is True:
+        return ()
     if hasattr(agent, "_plugin_system_prompt_sections_snapshot"):
         return agent._plugin_system_prompt_sections_snapshot
     stored_prompt = getattr(agent, "_cached_system_prompt", None)
@@ -742,7 +744,7 @@ def _post_workspace_parts(agent: Any) -> list[str]:
             parts.append(get_environment_probe_line())
         except Exception:
             pass  # Probe failure must never block prompt build.
-    if getattr(agent, "_bot_mode_protocol", True):
+    if getattr(agent, "_bot_mode_protocol", True) and getattr(agent, "bot_turn", False) is not True:
         parts.extend(_bot_mode_parts(agent))
     parts.append(platform_hint(agent))
     return parts

@@ -220,6 +220,8 @@ def persist_agent_tool_names(agent) -> None:
     """Best-effort: write ``agent.tools`` to the session row (freeze pin) through the agent's storage
     interface, else through its store. The full definitions, keyed by the code that built them: another
     process or surface derives different bytes."""
+    if getattr(agent, "bot_turn", False) is True:
+        return
     from agent.agent_init_session import agent_interface
 
     db = getattr(agent, "_session_db", None)

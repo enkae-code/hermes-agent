@@ -285,11 +285,12 @@ class TestFlushAfterCompression:
         with tempfile.TemporaryDirectory() as tmpdir:
             db = open_persistence(profile_scope(home=Path(tmpdir)))
             parent_sid = "20260701_152840_parent"
-            seed_session(db, parent_sid, "gateway", model="test/model")
+            seed_session(db, parent_sid, "gateway", model="test/model", system_prompt="HUMAN-DURABLE-PROMPT")
 
             agent = self._make_agent(db)
             agent.session_id = parent_sid
             agent.compression_in_place = False
+            agent.bot_turn = True
             agent._ensure_db_session()
 
             # Plain marked messages only: the exact-equality assertion below
@@ -320,6 +321,8 @@ class TestFlushAfterCompression:
 
             assert agent.session_id != parent_sid
             child_sid = agent.session_id
+            assert db.sessions.get(child_sid).system_prompt == "HUMAN-DURABLE-PROMPT"
+            assert agent._cached_system_prompt != "HUMAN-DURABLE-PROMPT"
 
             agent._flush_messages_to_session_db(compressed, None)
 
