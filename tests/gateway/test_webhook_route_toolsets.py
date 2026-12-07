@@ -138,6 +138,29 @@ class TestGatewayResolveEnabledToolsetsForSource:
         # discord_admin is platform-restricted to discord — must be dropped.
         assert "discord_admin" not in res
 
+    def test_explicit_empty_override_does_not_add_xai_tools(self, monkeypatch):
+        from tools import toolsets
+
+        monkeypatch.setattr(toolsets, "_xai_credentials_present", lambda: True)
+        adapter = _make_adapter({"route": {"secret": "x", "toolsets": []}})
+        result = GatewayRunner._resolve_enabled_toolsets_for_source(
+            _make_runner(adapter), BASE_CONFIG, _Src("webhook:route:d"), "webhook"
+        )
+        assert result == []
+
+    @pytest.mark.parametrize("override", [[], ["web"]])
+    def test_override_does_not_gain_plugin_discovered_after_snapshot(self, monkeypatch, override):
+        from tools import toolsets
+
+        views = iter([(set(), {}), ({"fixture_plugin"}, {})])
+        monkeypatch.setattr(toolsets, "_plugin_toolset_view", lambda: next(views))
+        adapter = _make_adapter({"route": {"secret": "x", "toolsets": override}})
+        result = GatewayRunner._resolve_enabled_toolsets_for_source(
+            _make_runner(adapter), BASE_CONFIG, _Src("webhook:route:d"), "webhook"
+        )
+        assert "fixture_plugin" not in result
+        assert result == sorted(override)
+
     def test_override_excludes_unnamed_plugin_and_mcp_toolsets(self, monkeypatch):
         from tools import toolsets
 
