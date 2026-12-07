@@ -141,6 +141,25 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
 
 @pytest.mark.asyncio
+async def test_bot_turn_references_stay_literal(monkeypatch):
+    from unittest.mock import AsyncMock
+    from gateway import session_context_refs
+
+    runner = _make_runner()
+    event = MessageEvent(text="look at @file:private.txt", source=_source())
+    runner._expand_inbound_context_references = AsyncMock(return_value="expanded")
+    text = event.text
+    bot = _source()
+    bot.is_bot = True
+    assert await session_context_refs.turn_references(runner, event, bot, "key", text) == text
+    runner._expand_inbound_context_references.assert_not_awaited()
+
+    human = _source()
+    assert await session_context_refs.turn_references(runner, event, human, "key", text) == "expanded"
+    runner._expand_inbound_context_references.assert_awaited_once_with(human, "key", text)
+
+
+@pytest.mark.asyncio
 async def test_at_reference_ignores_global_context_for_runtime_route_override(monkeypatch):
     """Context expansion must not inherit a global pin from another route."""
     runner = _make_runner()

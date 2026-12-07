@@ -213,7 +213,9 @@ class TestRunAgentProxyDispatch:
             session_id="test-session-123", session_key="test-key", run_generation=7,
         )
 
-        assert "Bot turns cannot use the upstream proxy" in result
+        assert isinstance(result, dict)
+        assert result["failed"] is True
+        assert "Bot turns cannot use the upstream proxy" in result["final_response"]
         runner._run_agent_via_proxy.assert_not_called()
 
     @pytest.mark.asyncio

@@ -65,7 +65,7 @@ async def turn_references(runner, event, source, session_key, text):
     from gateway.session_cli_turn import cli_turn, rebind_api_text
     api_text = cli_turn(event.message_id).get('api_text')
     target = text if api_text is None else api_text
-    if "@" not in target:
+    if "@" not in target or getattr(source, "is_bot", False) is True:
         return text
     if source.platform == Platform.LOCAL:
         expanded, refusal = await inbound_references(runner, source, session_key, target)

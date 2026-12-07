@@ -387,7 +387,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     ) -> list:
         """Enabled toolsets for an agent run. An adapter ``toolsets_for_source()`` list is exhaustive and goes
         through ``_get_platform_tools`` (unknown/restricted dropped); unnamed plugin/MCP/context_engine stay off."""
-        from tools.toolsets import _get_platform_tools, _plugin_toolset_view
+        from tools.toolsets import _get_platform_tools
         try:
             adapter = self._delivery_adapter_for(source)
             override = adapter.toolsets_for_source(source) if adapter is not None else None
@@ -396,9 +396,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if not isinstance(override, list):
             return sorted(_get_platform_tools(user_config, platform_key))
         named = [str(x) for x in override]
-        cfg = {**user_config, "platform_toolsets": {**(user_config.get("platform_toolsets") or {}), platform_key: named},
-               "known_plugin_toolsets": {**(user_config.get("known_plugin_toolsets") or {}), platform_key: sorted(_plugin_toolset_view()[0])}}
-        return sorted(_get_platform_tools(cfg, platform_key, include_default_mcp_servers=False, exhaustive=True) - ({"context_engine"} - set(named)))
+        cfg = {**user_config, "platform_toolsets": {**(user_config.get("platform_toolsets") or {}), platform_key: named}}
+        return sorted(_get_platform_tools(cfg, platform_key, include_default_mcp_servers=False, exhaustive=True))
 
     def _resolve_turn_toolsets(self, user_config: dict, source: SessionSource, platform_key: str):
         """``(enabled_toolsets, disabled_toolsets)`` for an agent run on ``source``."""
@@ -2029,11 +2028,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Run the agent; returns the run_conversation dict ("final_response", "messages", "api_calls", "completed")."""
+        """Run agent; returns the run_conversation dict."""
         if self._get_proxy_url():
             from gateway.session_results import execution_result, record_unexecuted_failure
             if getattr(source, "is_bot", False) is True:  # the proxy does not forward actor provenance
-                return record_unexecuted_failure("Bot turns cannot use the upstream proxy because actor provenance is not forwarded.")
+                msg = "Bot turns cannot use the upstream proxy because actor provenance is not forwarded."
+                record_unexecuted_failure(msg)
+                return {"final_response": msg, "messages": [], "api_calls": 0, "completed": False, "failed": True}
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,

@@ -1436,9 +1436,15 @@ class GatewayBusySessionMixin:
     def _check_slash_access(self, source: SessionSource, canonical_cmd: str) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
         use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
-        from gateway.slash_access import display_command, policy_for_runner_source
+        from gateway.slash_access import _ALWAYS_ALLOWED_FOR_USERS, display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
+        if getattr(source, "is_bot", False) is True and canonical_cmd not in _ALWAYS_ALLOWED_FOR_USERS:
+            return t(
+                "gateway.unauthorized.admin_only",
+                command=display_command(canonical_cmd).lstrip("/"),
+                suffix=t("gateway.unauthorized.admin_only_none"),
+            )
         policy = policy_for_runner_source(self, source)
         if not policy.enabled or policy.can_run(source.user_id, canonical_cmd):
             return None

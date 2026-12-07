@@ -181,8 +181,19 @@ def test_missing_secondary_profile_config_fails_closed():
     assert runner._check_slash_access(_make_source(user_id="user", profile="beta"), "help") is None
 
 
-@pytest.mark.asyncio
-async def test_help_non_admin_lists_only_runnable_commands():
+def test_bot_slash_access_floor_applies_without_admin_gating():
+    runner = _make_runner()
+    bot = _make_source(user_id="bot")
+    bot.is_bot = True
+    human = _make_source(user_id="human")
+
+    for command in ("btw", "refine", "model"):
+        assert runner._check_slash_access(bot, command) is not None
+    for command in ("help", "whoami"):
+        assert runner._check_slash_access(bot, command) is None
+    assert runner._check_slash_access(human, "btw") is None
+
+
     """/help for a gated non-admin renders the floor + user_allowed_commands, never the
     admin-only catalog the dispatcher would then refuse; admins keep the full list."""
     runner = _make_runner(

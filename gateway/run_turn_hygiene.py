@@ -790,6 +790,9 @@ class GatewayTurnHygieneMixin:
         from gateway.run import HygieneTurnHoldExceeded
         if not history or len(history) < 4:
             return history
+        if getattr(source, "is_bot", False) is True:
+            # The hygiene agent uses the human's stored prompt and memory; bot turns rely on their own agent's compression.
+            return history
 
         hs = await self._hmwa_hygiene_settings(source, session_key)
         # Hygiene can never land with compression disabled; a sub-limit transcript is the identity (#111988).

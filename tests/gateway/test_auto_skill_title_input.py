@@ -140,3 +140,19 @@ async def test_gateway_titles_original_request_without_changing_model_input(tmp_
     finally:
         agent.close()
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_bot_session_hygiene_returns_history_without_building_agent():
+    runner = GatewayRunner.__new__(GatewayRunner)
+    history = [{"role": "user", "content": str(i)} for i in range(4)]
+    source = SessionSource(platform=Platform.DISCORD, chat_id="c", is_bot=True)
+    runner._hmwa_hygiene_settings = AsyncMock(side_effect=AssertionError("must not load human hygiene settings"))
+
+    result = await runner._hmwa_run_session_hygiene(
+        event=MessageEvent(text="bot", source=source), source=source,
+        session_entry=None, session_key="key", history=history,
+        _quick_key=None, run_generation=1,
+    )
+    assert result is history
+    runner._hmwa_hygiene_settings.assert_not_awaited()
