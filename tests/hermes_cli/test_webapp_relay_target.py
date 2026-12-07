@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
+from tests.hermes_cli._in_process import in_process_transport
 from tests.waiting import async_wait_until
 
 _WORKERS = 4
@@ -59,7 +60,7 @@ def _save_ssh(host: str) -> str:
 
 
 def _relayed(served, connection_ids, each: int):
-    transport = httpx.ASGITransport(app=served.server.app)
+    transport = in_process_transport(served.server.app)
     tab = httpx.AsyncClient(transport=transport, base_url="http://localhost", headers=_SESSION)
     pending = [asyncio.create_task(tab.get(f"/api/relay/{cid}/api/status")) for cid in connection_ids
                for _ in range(each)]

@@ -14,6 +14,7 @@ import time
 import pytest
 import hermes_cli.config as _cfg_mod
 import hermes_cli.web_server_profiles as _web_server_profiles
+from tests.hermes_cli._in_process import in_process_transport
 
 
 class TestGetConfigOffLoop:
@@ -83,7 +84,7 @@ class TestGetConfigOffLoop:
             hb = asyncio.create_task(_heartbeat(stop))
             # Let the heartbeat task actually start before the request.
             await asyncio.sleep(0)
-            transport = httpx.ASGITransport(app=web_server.app)
+            transport = in_process_transport(web_server.app)
             try:
                 async with httpx.AsyncClient(
                     transport=transport, base_url="http://testserver"
@@ -158,7 +159,7 @@ class TestRouterOffLoop:
             stop = asyncio.Event()
             hb = asyncio.create_task(_heartbeat(stop))
             await asyncio.sleep(0)
-            transport = httpx.ASGITransport(app=web_server.app)
+            transport = in_process_transport(web_server.app)
             try:
                 async with httpx.AsyncClient(
                     transport=transport, base_url="http://testserver"

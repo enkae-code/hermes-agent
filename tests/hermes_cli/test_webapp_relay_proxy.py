@@ -22,6 +22,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from hermes_cli.web_routers import webapp_relay_proxy
+from tests.hermes_cli._in_process import in_process_transport
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import wait_until
 
@@ -257,7 +258,7 @@ def test_the_proxy_carries_no_cookie_from_one_relayed_request_to_the_next(live_o
     webapp, connection_id, seen, _stop = live_other
 
     async def browse():
-        transport = httpx.ASGITransport(app=webapp.server.app)
+        transport = in_process_transport(webapp.server.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost", headers=_SESSION) as tab:
             assert (await tab.get(f"/api/relay/{connection_id}/set")).status_code == 200
             followed = await asyncio.gather(*(tab.get(f"/api/relay/{connection_id}/echo") for _ in range(4)))

@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import hermes_cli.web_server as web_server_mod
 import hermes_cli.web_server_lifecycle as _web_server_lifecycle
+from tests.hermes_cli._in_process import in_process_transport
 
 SLOW_SECONDS = 1  # represents the Defender worst-case (scaled down for CI speed)
 
@@ -146,7 +147,7 @@ def test_get_status_does_not_block_event_loop():
     results: dict[str, float] = {}
 
     async def _run():
-        transport = httpx.ASGITransport(app=web_server_mod.app)
+        transport = in_process_transport(web_server_mod.app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test"
         ) as client:

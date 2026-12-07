@@ -18,6 +18,7 @@ import asyncio
 import threading
 
 import pytest
+from tests.hermes_cli._in_process import in_process_transport
 
 
 class TestConfigSchemaOffLoop:
@@ -47,7 +48,7 @@ class TestConfigSchemaOffLoop:
 
         async def _scenario():
             observed["loop"] = asyncio.get_running_loop()
-            transport = httpx.ASGITransport(app=web_server.app)
+            transport = in_process_transport(web_server.app)
             async with httpx.AsyncClient(
                 transport=transport, base_url="http://testserver"
             ) as client:

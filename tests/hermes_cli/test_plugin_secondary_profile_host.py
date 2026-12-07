@@ -28,6 +28,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from hermes_cli import plugins as plugins_mod
 from hermes_cli import web_server
+from tests.hermes_cli._in_process import in_process_transport
 from hermes_cli.plugin_host import PluginHost
 from tests.hermes_cli import test_plugin_api_consent_gate as consent_gate
 
@@ -440,7 +441,7 @@ def _asgi_client():
         scope["hermes.gateway_socket_peer"] = ("127.0.0.1", 50000)
         await web_server.app(scope, receive, send)
 
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=loopback_peer), base_url="http://testserver")
+    return httpx.AsyncClient(transport=in_process_transport(loopback_peer), base_url="http://testserver")
 
 
 def test_slow_hosted_requests_do_not_starve_the_gateways_shared_threads(daemon, monkeypatch):

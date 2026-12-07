@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from tests.hermes_cli._in_process import in_process_transport
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
@@ -364,7 +365,7 @@ def test_gateway_dashboard_mount_loopback_webapp_stays_launch_link_only(tmp_path
             assert (web.app.state.auth_required, web.app.state.ui_surface, web.app.state.withhold_session_token) == (
                 False, "webapp", True
             )
-            transport = httpx.ASGITransport(app=mount)
+            transport = in_process_transport(mount)
             async with httpx.AsyncClient(transport=transport, base_url=WEBAPP) as client:
                 login_page = await client.get("/login")
                 assert login_page.status_code == 200

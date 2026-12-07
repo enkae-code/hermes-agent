@@ -14,6 +14,7 @@ import threading
 import pytest
 import hermes_cli.web_server_gateway as _web_server_gateway
 import hermes_cli.web_server_lifecycle as _web_server_lifecycle
+from tests.hermes_cli._in_process import in_process_transport
 
 
 def _occupy_default_executor(loop: asyncio.AbstractEventLoop):
@@ -39,7 +40,7 @@ async def _request_with_wedged_default_executor(path: str, *, warm: bool = False
     from hermes_cli import web_server
 
     if warm:
-        warm_transport = httpx.ASGITransport(app=web_server.app)
+        warm_transport = in_process_transport(web_server.app)
         async with httpx.AsyncClient(
             transport=warm_transport,
             base_url="http://testserver",
@@ -57,7 +58,7 @@ async def _request_with_wedged_default_executor(path: str, *, warm: bool = False
             await asyncio.sleep(0.01)
         assert started.is_set(), "default-executor blocker did not start"
 
-        transport = httpx.ASGITransport(app=web_server.app)
+        transport = in_process_transport(web_server.app)
         async with httpx.AsyncClient(
             transport=transport,
             base_url="http://testserver",
