@@ -91,6 +91,8 @@ def message_agent_authorized(agent: Any) -> bool:
     Bot-Mode canonical Bot Chat. Session-stable, so it is prompt-cache safe to re-evaluate
     on every tool-snapshot rebuild. Never raises."""
     try:
+        if getattr(agent, "bot_turn", False) is True:
+            return False
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
         from bots.roster_probe import BOT_CHAT_TITLE, is_bot_mode_managed
@@ -108,6 +110,8 @@ def ensure_message_agent_tool(agent: Any) -> bool:
     Idempotent and deterministic for the session's life (the gate is stable from the
     first turn), so the tool list is byte-identical across turns — prompt-cache safe. Never raises."""
     try:
+        if getattr(agent, "bot_turn", False) is True:
+            return False
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
         tools = getattr(agent, "tools", None)
@@ -151,6 +155,8 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
     """Deliver ``message`` to ``target``'s Bot Chat (several comma-separated targets fan out),
     or withdraw the caller's own request ``cancel``. Returns a JSON ack/error.
     ``agent`` is the calling AIAgent — used for the Bot Chat gate and sender identity."""
+    if getattr(agent, "bot_turn", False) is True:
+        return _err("message_agent is unavailable to bot turns; do not retry.")
     home = _agent_home(agent)
     try:
         from bots.roster_probe import (

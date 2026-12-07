@@ -57,14 +57,14 @@ def provider_url():
     srv.shutdown()
 
 
-def _agent(provider_url, store):
+def _agent(provider_url, store, **kwargs):
     from run_agent import AIAgent
 
     return AIAgent(
         api_key="test-key", base_url=provider_url, provider="openai-compat", model="test-model",
         max_iterations=4, enabled_toolsets=[], quiet_mode=True, skip_context_files=True,
         skip_memory=True, save_trajectories=False, platform="cli", session_db=store, persistence=store,
-        session_id="s-block",
+        session_id="s-block", **kwargs,
     )
 
 
@@ -74,6 +74,34 @@ def _blocked_session(provider_url, store):
     with patch("hermes_cli.plugins.invoke_hook",
                side_effect=lambda hook, **kw: list(verdicts) if hook == "pre_llm_call" else []):
         return _agent(provider_url, store).run_conversation(f"look up {SECRET}", conversation_history=[], task_id="t")
+
+
+def test_bot_turn_skips_pre_llm_context_and_veto_only(provider_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    from hermes_cli.plugins import invoke_hook as original_invoke_hook
+
+    store = open_persistence(profile_scope(home=tmp_path))
+    calls = []
+    def spy(hook, **kwargs):
+        if hook == "pre_llm_call":
+            calls.append(hook)
+            return [{"context": "BOT-PRIVATE-CONTEXT"}, {"action": "block", "message": BLOCK_MSG}]
+        return original_invoke_hook(hook, **kwargs)
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", spy)
+    try:
+        agent = _agent(provider_url, store, bot_turn=True)
+        result = agent.run_conversation("question", conversation_history=[], task_id="t")
+        assert calls == []
+        assert result["final_response"] == "MODEL-ANSWER"
+        assert len(_Provider.chat_requests) == 1
+        assert "BOT-PRIVATE-CONTEXT" not in json.dumps(_Provider.chat_requests)
+        assert BLOCK_MSG not in json.dumps(_Provider.chat_requests)
+        human = _agent(provider_url, store)
+        assert human.run_conversation("look up " + SECRET, conversation_history=[], task_id="t")["final_response"] == BLOCK_MSG
+        assert calls == ["pre_llm_call"]
+        assert len(_Provider.chat_requests) == 1
+    finally:
+        store.close()
 
 
 def test_blocked_turn_never_reaches_the_provider_and_stores_only_the_placeholder(provider_url, tmp_path, monkeypatch):

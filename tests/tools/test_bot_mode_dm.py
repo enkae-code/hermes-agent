@@ -83,6 +83,25 @@ class _FakeAgent:
 # ── injection gate (leak containment) ────────────────────────────────────────
 
 
+def test_inbound_bot_mode_bit_denies_injection_and_dispatch(tmp_path, monkeypatch):
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="Bot Chat")
+    agent.bot_turn = True
+    agent.tools = [{"type": "function", "function": {"name": MESSAGE_AGENT_TOOL_NAME}}]
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.valid_tool_names == set()
+    assert "unavailable to bot turns" in json.loads(
+        message_agent_tool(target="researcher", message="no", agent=agent)
+    )["error"]
+
+    human = _FakeAgent(home, title="Bot Chat")
+    assert ensure_message_agent_tool(human) is True
+
+    send = lambda *args, **kwargs: pytest.fail("bot turn attempted dispatch")
+    monkeypatch.setattr("bots.dm_chain.send_gated", send)
+    monkeypatch.setattr("bots.dm_coordination.cancel_own_delivery", send)
+
+
 def test_injects_only_into_bot_chat_on_managed_install(tmp_path):
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
