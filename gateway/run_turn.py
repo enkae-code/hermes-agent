@@ -2033,6 +2033,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         Keys: "final_response", "messages", "api_calls", "completed"."""
         if self._get_proxy_url():
+            if getattr(source, "is_bot", False) is True:
+                from gateway.session_results import record_unexecuted_failure
+                return record_unexecuted_failure(
+                    "Bot turns cannot use the upstream proxy because actor provenance is not forwarded."
+                )
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,

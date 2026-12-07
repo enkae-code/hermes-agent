@@ -201,6 +201,22 @@ class TestRunAgentProxyDispatch:
     """Test that _run_agent() delegates to proxy when configured."""
 
     @pytest.mark.asyncio
+    async def test_bot_turn_is_refused_before_proxy_dispatch(self, monkeypatch):
+        monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
+        runner = _make_runner()
+        source = _make_source()
+        source.is_bot = True
+        runner._run_agent_via_proxy = AsyncMock()
+
+        result = await runner._run_agent(
+            message="hi", context_prompt="", history=[], source=source,
+            session_id="test-session-123", session_key="test-key", run_generation=7,
+        )
+
+        assert "Bot turns cannot use the upstream proxy" in result
+        runner._run_agent_via_proxy.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_run_agent_delegates_to_proxy(self, monkeypatch):
         monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
         runner = _make_runner()

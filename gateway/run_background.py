@@ -89,6 +89,7 @@ class GatewayBackgroundMixin:
                     max_iterations=max_iterations,
                     quiet_mode=True,
                     verbose_logging=False,
+                    bot_turn=getattr(source, "is_bot", False) is True,
                     enabled_toolsets=enabled_toolsets,
                     disabled_toolsets=disabled_toolsets,
                     reasoning_config=reasoning_config,

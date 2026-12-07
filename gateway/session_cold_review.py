@@ -74,7 +74,8 @@ def cold_review_parent(runner, source, session_key, session_id):
             source=source, session_key=session_key, user_config=user_config)
         route = runner._resolve_turn_agent_config("", model, runtime, tier=tier)  # /fast request options
         agent = AIAgent(
-            model=route["model"], **route["runtime"], quiet_mode=True, verbose_logging=False,
+            model=route["model"], **route["runtime"],            quiet_mode=True, verbose_logging=False,
+            bot_turn=getattr(source, "is_bot", False) is True,
             enabled_toolsets=enabled, disabled_toolsets=disabled,
             # Launch-preloaded skills (``hermes -s``): the reviewer is told to load them too.
             ephemeral_system_prompt=(policy.skills_prompt if policy else None) or None,
