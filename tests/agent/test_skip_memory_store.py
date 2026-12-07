@@ -24,23 +24,21 @@ class _FakeOpenAI:
 
 
 def _make_agent(
-    monkeypatch, enabled_toolsets=None, disabled_toolsets=None, skip_memory=True
+    monkeypatch, enabled_toolsets=None, disabled_toolsets=None, skip_memory=True, **kwargs
 ):
     monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kw: [])
     monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", _FakeOpenAI)
-    return AIAgent(
-        api_key="test-key",
-        base_url="http://test",
-        provider="openrouter",
-        api_mode="chat_completions",
-        max_iterations=1,
-        quiet_mode=True,
-        skip_context_files=True,
-        skip_memory=skip_memory,
-        enabled_toolsets=enabled_toolsets,
-        disabled_toolsets=disabled_toolsets,
+    agent_kwargs = dict(
+        api_key="test-key", base_url="http://test", provider="openrouter",
+        api_mode="chat_completions", max_iterations=1, quiet_mode=True,
+        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, **kwargs,
     )
+    if "skip_context_files" not in kwargs:
+        agent_kwargs["skip_context_files"] = True
+    if "skip_memory" not in kwargs:
+        agent_kwargs["skip_memory"] = skip_memory
+    return AIAgent(**agent_kwargs)
 
 
 
@@ -124,3 +122,21 @@ def test_skip_memory_disabled_toolset_does_not_load_store(monkeypatch, tmp_path)
     blob = " ".join(str(v) for v in parts.values())
     assert secret not in blob
     assert "cron-should-never-see-this-profile" not in blob
+
+
+def test_inbound_bot_cannot_load_store_even_with_an_explicit_memory_selection(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hm"))
+    provider_resolutions = []
+    monkeypatch.setattr(
+        "agent.agent_init.resolve_memory_provider",
+        lambda *args, **kwargs: provider_resolutions.append((args, kwargs)),
+    )
+    agent = _make_agent(
+        monkeypatch, enabled_toolsets=["memory"], bot_turn=True,
+    )
+    assert agent._memory_store is None
+    assert agent._memory_manager is None
+    assert provider_resolutions == []
+    assert agent.tools == []

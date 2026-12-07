@@ -149,6 +149,8 @@ def refresh_agent_mcp_tools(
     With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
     accepted the cache break, or nothing has been cached yet."""
+    if getattr(agent, "bot_turn", False) is True:
+        return set()
     from tools.schemas import get_tool_definitions
     from tools.registry import registry
     from tools.toolsets import agent_tool_surface, tool_selection_key
@@ -367,6 +369,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     process that wrote the pin a pinned Tool Search bridge tool keeps its slot (it is synthesized, never
     registered, exactly as the between-turns refresh keeps it) and a tool new only because its ``check_fn``
     flipped stays out (``_pin_restore_held``)."""
+    if getattr(agent, "bot_turn", False) is True:
+        return False
     pinned, same_code, pinned_defs = _pinned_tool_defs(saved, {_def_name(t): t for t in _agent_tool_defs(agent)})
     if not pinned:
         return False

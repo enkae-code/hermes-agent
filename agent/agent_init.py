@@ -2058,16 +2058,16 @@ def init_agent(
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
     tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+    bot_turn: bool = False,
 ):
     from agent.safe_worker_policy import safe_worker_enabled
-
+    if bot_turn: enabled_toolsets = []; skip_memory = skip_context_files = True
     if safe_worker_enabled():
         skip_context_files = skip_memory = skip_background_review = True
         load_soul_identity = False
         prefill_messages = []
         fallback_model = {}
     _install_safe_stdio()
-
     _params = locals()
     for _name in _PASSTHROUGH_PARAMS:
         setattr(agent, _name, _params[_name])
