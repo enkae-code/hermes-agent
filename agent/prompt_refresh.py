@@ -122,7 +122,8 @@ def refresh_warm_prompt(agent: Any, system_message: Any, conversation_history: A
     recorded after its prompt was set. Agents whose prompt did not come from the restore/build path
     (seeded maintenance agents, forks) carry no epoch and are left alone."""
     seen = getattr(agent, "_prompt_refresh_epoch", None)
-    if agent._cached_system_prompt is None or not isinstance(seen, int) or not conversation_history:
+    # A bot turn's stripped prompt must never overwrite the session's stored prompt.
+    if getattr(agent, "bot_turn", False) is True or agent._cached_system_prompt is None or not isinstance(seen, int) or not conversation_history:
         return
     epoch = requested_epoch(agent)
     if epoch > seen:
