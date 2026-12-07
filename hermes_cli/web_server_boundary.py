@@ -347,10 +347,12 @@ class PeerUidGate:
         uid = await run_in_threadpool(
             lambda: proc_net_socket_uid(client, server, _proc_net_tables())
         )
-        # Under WSL2 the Windows browser arrives through WSL's root-owned localhost relay (uid 0), or
-        # in mirrored networking with no Linux socket at all (None), so its owner is not
-        # identifiable; only a peer positively owned by another Linux account is refused there.
-        if uid == os.getuid() or (uid in (0, None) and hermes_constants.is_wsl()):  # windows-footgun: ok — Linux only
+        # Under WSL2 (NAT networking) the Windows browser arrives through WSL's root-owned localhost
+        # relay, so uid 0 is admitted there. Residual: with WSL interop on (the default) any Linux
+        # account can launch a Windows program and come through that same relay; use gated mode
+        # when the distro has other untrusted accounts. An unattributed peer (None: lookup failed,
+        # or mirrored networking) is never admitted.
+        if uid == os.getuid() or (uid == 0 and hermes_constants.is_wsl()):  # windows-footgun: ok — Linux only
             await self.app(scope, receive, send)
             return
         await self._refuse(scope, receive, send)

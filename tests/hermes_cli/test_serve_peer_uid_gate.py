@@ -267,16 +267,28 @@ def test_missing_peer_of_loopback_listener_is_refused(serve_app, monkeypatch):
 
 
 @pytest.mark.platforms("linux")
+def test_native_linux_refuses_root_and_unattributed_peers(serve_app, monkeypatch):
+    """Off WSL only the owner's own sockets pass: root and lookup misses are refused."""
+    import hermes_cli.web_server_boundary as boundary
+    from fastapi.testclient import TestClient
+
+    client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
+    headers = {serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN}
+    for uid in (0, None):
+        monkeypatch.setattr(boundary, "proc_net_socket_uid", lambda *_, uid=uid: uid)
+        assert client.get("/api/status", headers=headers).status_code == 403
+
+
 def test_wsl_admits_the_relay_but_not_another_linux_account(serve_app, monkeypatch):
-    """Under WSL2 the Windows browser's connection belongs to root (the localhost relay) or has no Linux socket."""
+    """Under WSL2 the Windows browser's connection belongs to root (the localhost relay)."""
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: True)
     client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
     headers = {serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN}
-    # relay (root), mirrored mode (no Linux socket): admitted; another Linux account: still refused
-    for uid, status in ((0, 200), (None, 200), (os.getuid() + 1, 403)):
+    # relay (root): admitted; unattributed peer or another Linux account: refused
+    for uid, status in ((0, 200), (None, 403), (os.getuid() + 1, 403)):
         monkeypatch.setattr(boundary, "proc_net_socket_uid", lambda *_, uid=uid: uid)
         assert client.get("/api/status", headers=headers).status_code == status
 
