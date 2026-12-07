@@ -76,6 +76,22 @@ def _blocked_session(provider_url, store):
         return _agent(provider_url, store).run_conversation(f"look up {SECRET}", conversation_history=[], task_id="t")
 
 
+def test_bot_first_turn_never_seeds_the_session_prompt(provider_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        bot = _agent(provider_url, store, bot_turn=True)
+        bot.run_conversation("bot first", conversation_history=[], task_id="t")
+        record = store.sessions.get("s-block")
+        assert record is None or not record.system_prompt
+
+        human = _agent(provider_url, store)
+        human.run_conversation("human follows", conversation_history=[], task_id="t")
+        assert store.sessions.get("s-block").system_prompt == _Provider.chat_requests[-1]["messages"][0]["content"]
+    finally:
+        store.close()
+
+
 def test_bot_cold_restore_does_not_adopt_or_repin_human_prefix(provider_url, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     store = open_persistence(profile_scope(home=tmp_path))
@@ -84,17 +100,28 @@ def test_bot_cold_restore_does_not_adopt_or_repin_human_prefix(provider_url, tmp
         human.run_conversation("seed human prompt", conversation_history=[], task_id="t")
         assert store.sessions.get("s-block").system_prompt
         store.sessions.update_system_prompt("s-block", "HUMAN-PRIVATE-PROMPT")
+        from agent.tool_snapshot import tool_pin_version
+        store.sessions.update_tool_pin("s-block", {
+            "version": tool_pin_version(),
+            "tools": [{"type": "function", "function": {
+                "name": "read_file", "description": "Read a file", "parameters": {}
+            }}],
+        })
         record = store.sessions.get("s-block")
         original_prompt, original_pin = record.system_prompt, record.tool_pin
 
         bot = _agent(provider_url, store, bot_turn=True)
+        n = len(_Provider.chat_requests)
         bot.run_conversation("bot request", conversation_history=[{"role": "user", "content": "prior"}], task_id="t")
+        assert len(_Provider.chat_requests) > n
         assert _Provider.chat_requests[-1]["messages"][0]["content"] != original_prompt
         assert store.sessions.get("s-block").system_prompt == original_prompt
         assert store.sessions.get("s-block").tool_pin == original_pin
 
         resumed = _agent(provider_url, store)
+        n = len(_Provider.chat_requests)
         resumed.run_conversation("human resumes", conversation_history=[{"role": "user", "content": "prior"}], task_id="t")
+        assert len(_Provider.chat_requests) > n
         assert _Provider.chat_requests[-1]["messages"][0]["content"] == original_prompt
     finally:
         store.close()

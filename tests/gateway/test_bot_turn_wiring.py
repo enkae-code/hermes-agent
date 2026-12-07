@@ -71,4 +71,4 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
     assert bot.enabled_toolsets == []
     assert bot.prefill_messages == []
     assert bot.skip_context_files and bot.skip_memory and bot.bot_turn
-    assert GatewayAgentCacheMixin._agent_config_signature("m", {}, ["web"], "", bot_turn=False) != GatewayAgentCacheMixin._agent_config_signature("m", {}, [], "", bot_turn=True)
+    assert GatewayAgentCacheMixin._agent_config_signature("m", {}, [], "", skip_context_files=True, bot_turn=False) != GatewayAgentCacheMixin._agent_config_signature("m", {}, [], "", skip_context_files=True, bot_turn=True)
