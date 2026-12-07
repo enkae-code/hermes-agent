@@ -331,7 +331,7 @@ class PeerUidGate:
             await self.app(scope, receive, send)
             return
         tables = await run_in_threadpool(_proc_net_tables)
-        if proc_net_socket_uid(client, scope.get("server"), tables) == os.getuid():
+        if proc_net_socket_uid(client, scope.get("server"), tables) == os.getuid():  # windows-footgun: ok — only reached when sys.platform == "linux" (checked above)
             await self.app(scope, receive, send)
             return
         if scope["type"] == "websocket":

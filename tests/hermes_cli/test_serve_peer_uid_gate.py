@@ -260,7 +260,7 @@ def test_non_linux_is_unchanged(serve_app, monkeypatch):
     from fastapi.testclient import TestClient
 
     _set_owner(monkeypatch, boundary, os.getuid() + 1)
-    monkeypatch.setattr(boundary.sys, "platform", "darwin")
+    monkeypatch.setattr(boundary.sys, "platform", "darwin")  # os-marker: ok — asserts the gate is a no-op off Linux; no OS behavior is faked
     client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
     resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
     assert resp.status_code == 200
