@@ -194,6 +194,8 @@ def test_bot_slash_access_floor_applies_without_admin_gating():
     assert runner._check_slash_access(human, "btw") is None
 
 
+@pytest.mark.asyncio
+async def test_help_non_admin_lists_only_runnable_commands():
     """/help for a gated non-admin renders the floor + user_allowed_commands, never the
     admin-only catalog the dispatcher would then refuse; admins keep the full list."""
     runner = _make_runner(
