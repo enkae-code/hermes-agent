@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from tests.hermes_cli._in_process import in_process_transport
+from tests.hermes_cli._in_process import in_process_app, in_process_transport
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
@@ -74,7 +74,7 @@ def loopback_webapp(tmp_path, monkeypatch):
     register_provider(stub)
     webapp.basic = basic
     webapp.stub = stub
-    webapp.browser = lambda base_url=WEBAPP: TestClient(webapp.server.app, base_url=base_url)
+    webapp.browser = lambda base_url=WEBAPP: TestClient(in_process_app(webapp.server.app), base_url=base_url)
     try:
         yield webapp
     finally:
@@ -274,7 +274,7 @@ def test_loopback_webapp_launch_link_token_works_beside_registered_providers_and
     term = browser.post("/api/webapp/socket-ticket?socket=host-terminal", headers=headers)
     assert term.status_code == 200, term.text
     term_ticket = term.json()["ticket"]
-    with TestClient(loopback_webapp.host, base_url=WEBAPP) as shells:
+    with TestClient(in_process_app(loopback_webapp.host), base_url=WEBAPP) as shells:
         with shells.websocket_connect(f"ws://127.0.0.1:9119/api/host-terminal?ticket={term_ticket}") as ws:
             assert metadata(ws)["terminalId"]
 

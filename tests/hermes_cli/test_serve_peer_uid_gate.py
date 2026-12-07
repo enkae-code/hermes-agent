@@ -11,6 +11,8 @@ import concurrent.futures
 import ipaddress
 import os
 import socket
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -22,13 +24,14 @@ _TABLE_HEADER = (
 )
 
 
-def _hex_addr(ip: str) -> str:
-    """Kernel /proc encoding: IPv4 one little-endian word; IPv6 four little-endian words."""
+def _hex_addr(ip: str, byteorder: str = sys.byteorder) -> str:
+    """Kernel /proc encoding: each 32-bit address word uses host byte order."""
     addr = ipaddress.ip_address(ip)
     packed = addr.packed
-    if addr.version == 4:
-        return packed[::-1].hex().upper()
-    return "".join(packed[i:i + 4][::-1].hex().upper() for i in range(0, 16, 4))
+    return "".join(
+        int.from_bytes(packed[i:i + 4], "big").to_bytes(4, byteorder).hex().upper()
+        for i in range(0, len(packed), 4)
+    )
 
 
 def _row(local: tuple[str, int], remote: tuple[str, int], uid: int, inode: int = 12345) -> str:
@@ -43,11 +46,22 @@ def _table(*rows: str) -> str:
     return "\n".join([_TABLE_HEADER, *rows]) + "\n"
 
 
+def test_boundary_import_does_not_require_starlette():
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.modules['starlette'] = None; import hermes_cli.web_server_boundary"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_hex_encoding_matches_kernel_layout():
-    """Pin the byte order literally, so the helper cannot silently mirror a parser bug."""
-    assert _hex_addr("127.0.0.1") == "0100007F"
-    assert _hex_addr("::1") == "00000000000000000000000001000000"
-    assert _hex_addr("::ffff:127.0.0.1") == "0000000000000000FFFF00000100007F"
+    """Pin both host byte orders against the same canonical address."""
+    assert _hex_addr("127.0.0.1", "little") == "0100007F"
+    assert _hex_addr("127.0.0.1", "big") == "7F000001"
+    assert _hex_addr("::1", "little") == "00000000000000000000000001000000"
+    assert _hex_addr("::1", "big") == "00000000000000000000000000000001"
 
 
 def test_parser_finds_owner_uid_in_tcp_and_tcp6():
@@ -129,7 +143,6 @@ def serve_app(monkeypatch):
     monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)
     monkeypatch.setattr(ws, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
-    monkeypatch.setattr(boundary.sys, "platform", "linux")
     return ws
 
 
@@ -139,6 +152,7 @@ def _set_owner(monkeypatch, boundary, uid: int) -> None:
     monkeypatch.setattr(boundary, "_proc_net_tables", lambda: [table])
 
 
+@pytest.mark.platforms("linux")
 def test_peer_uid_lookup_survives_default_executor_starvation(serve_app, monkeypatch):
     """A real loopback request must not queue its UID lookup behind asyncio's default executor."""
     import httpx
@@ -176,6 +190,7 @@ def test_peer_uid_lookup_survives_default_executor_starvation(serve_app, monkeyp
     asyncio.run(run())
 
 
+@pytest.mark.platforms("linux")
 def test_http_request_from_foreign_uid_is_refused_before_route(serve_app, monkeypatch):
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
@@ -186,6 +201,7 @@ def test_http_request_from_foreign_uid_is_refused_before_route(serve_app, monkey
     assert resp.status_code == 403
 
 
+@pytest.mark.platforms("linux")
 def test_http_request_from_own_uid_is_served(serve_app, monkeypatch):
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
@@ -196,6 +212,7 @@ def test_http_request_from_own_uid_is_served(serve_app, monkeypatch):
     assert resp.status_code == 200
 
 
+@pytest.mark.platforms("linux")
 def test_websocket_from_foreign_uid_is_closed_before_accept(serve_app, monkeypatch):
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
@@ -211,6 +228,7 @@ def test_websocket_from_foreign_uid_is_closed_before_accept(serve_app, monkeypat
     assert exc.value.code == 4403
 
 
+@pytest.mark.platforms("linux")
 def test_websocket_from_own_uid_is_accepted(serve_app, monkeypatch):
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
@@ -223,16 +241,44 @@ def test_websocket_from_own_uid_is_accepted(serve_app, monkeypatch):
         pass
 
 
-def test_non_loopback_peer_is_not_checked(serve_app, monkeypatch):
-    """Only loopback peers are owned by a local account; other peers keep their existing gates."""
+@pytest.mark.platforms("linux")
+def test_non_loopback_peer_of_loopback_listener_is_checked(serve_app, monkeypatch):
+    import hermes_cli.web_server_boundary as boundary
+    from fastapi.testclient import TestClient
+
+    _set_owner(monkeypatch, boundary, os.getuid() + 1)
+    client = TestClient(serve_app.app, client=("192.0.2.7", 40000), base_url="http://127.0.0.1:9119")
+    resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
+    assert resp.status_code == 403
+
+
+@pytest.mark.platforms("linux")
+def test_missing_peer_of_loopback_listener_is_refused(serve_app, monkeypatch):
+    import hermes_cli.web_server_boundary as boundary
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(boundary, "_proc_net_tables", list)
+    client = TestClient(serve_app.app, client=None, base_url="http://127.0.0.1:9119")
+    resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
+    assert resp.status_code == 403
+
+
+@pytest.mark.platforms("linux")
+def test_non_loopback_listener_is_not_checked(serve_app, monkeypatch):
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
 
     def _boom():
-        raise AssertionError("/proc must not be read for a non-loopback peer")
+        raise AssertionError("/proc must not be read for a non-loopback listener")
 
     monkeypatch.setattr(boundary, "_proc_net_tables", _boom)
-    client = TestClient(serve_app.app, client=("192.0.2.7", 40000), base_url="http://127.0.0.1:9119")
+    monkeypatch.setattr(serve_app.app.state, "bound_host", "192.0.2.1", raising=False)
+    client = TestClient(serve_app.app, client=("192.0.2.7", 40000), base_url="http://192.0.2.1:9119")
+    resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
+    assert resp.status_code == 200
+    # A non-IP listener address (unix socket, in-process "testserver") has no TCP row to check.
+    monkeypatch.setattr(serve_app.app.state, "bound_host", None)  # Host check would 400 "testserver"
+    client = TestClient(serve_app.app, client=("127.0.0.1", 40000))
     resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
     assert resp.status_code == 200
 
@@ -255,12 +301,10 @@ def test_in_process_selftest_is_not_refused(serve_app, monkeypatch):
     assert DASHBOARD_HEALTH.selftest_http_status != 403
 
 
+@pytest.mark.platforms("not linux")
 def test_non_linux_is_unchanged(serve_app, monkeypatch):
-    import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient
 
-    _set_owner(monkeypatch, boundary, os.getuid() + 1)
-    monkeypatch.setattr(boundary.sys, "platform", "darwin")  # os-marker: ok — asserts the gate is a no-op off Linux; no OS behavior is faked
     client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
     resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
     assert resp.status_code == 200

@@ -22,7 +22,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from hermes_cli.web_routers import webapp_relay_proxy
-from tests.hermes_cli._in_process import in_process_transport
+from tests.hermes_cli._in_process import in_process_app, in_process_transport
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import wait_until
 
@@ -85,7 +85,7 @@ def webapp(tmp_path, monkeypatch):
         {"kind": "remote", "label": "Other", "url": OTHER, "authMode": "token", "token": TOKEN,
          "headers": {"CF-Access-Client-Id": "edge-id"}})
     served.seen, served.id = seen, saved["id"]
-    served.browser = TestClient(served.server.app, base_url="http://localhost", headers=_SESSION)
+    served.browser = TestClient(in_process_app(served.server.app), base_url="http://localhost", headers=_SESSION)
     return served
 
 

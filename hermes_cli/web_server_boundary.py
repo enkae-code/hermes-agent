@@ -14,8 +14,6 @@ import sys
 import urllib.parse
 from typing import Optional
 
-from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
 
 # Accepted Host values for loopback binds. DNS rebinding TTL-flips an attacker
 # hostname to 127.0.0.1 so the browser treats it as same-origin; validating Host
@@ -248,7 +246,10 @@ def _proc_endpoint(field: str) -> tuple:
     """
     ip_hex, port_hex = field.split(":")
     raw = bytes.fromhex(ip_hex)
-    packed = raw[::-1] if len(raw) == 4 else b"".join(raw[i:i + 4][::-1] for i in range(0, 16, 4))
+    packed = b"".join(
+        int.from_bytes(raw[i:i + 4], sys.byteorder).to_bytes(4, "big")
+        for i in range(0, len(raw), 4)
+    )
     return _fold_ip(ipaddress.ip_address(packed)), int(port_hex, 16)
 
 
@@ -318,25 +319,43 @@ class PeerUidGate:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        client = scope.get("client")
         if (
             scope["type"] not in ("http", "websocket")
             or scope.get("hermes_in_process")  # set only by the in-process self-test; never by a socket
             or sys.platform != "linux"
-            or not client
-            or (ip := _endpoint_ip(client[0])) is None
-            or not ip.is_loopback
             or getattr(scope["app"].state, "auth_required", False)
         ):
             await self.app(scope, receive, send)
             return
-        tables = await run_in_threadpool(_proc_net_tables)
-        if proc_net_socket_uid(client, scope.get("server"), tables) == os.getuid():  # windows-footgun: ok — only reached when sys.platform == "linux" (checked above)
+        server = scope.get("server")
+        listener_ip = _endpoint_ip(server[0]) if server else None
+        if listener_ip is None or not listener_ip.is_loopback:
+            # Only TCP loopback listeners are gated, and every peer of one is checked: Linux lets a
+            # local process bind a LAN/Tailscale source address and connect to 127.0.0.1. uvicorn
+            # reports an IP-literal server address for every TCP connection; anything else (a unix
+            # socket, an in-process client such as Starlette's TestClient) has no TCP row to check.
             await self.app(scope, receive, send)
             return
+        client = scope.get("client")
+        if not client or _endpoint_ip(client[0]) is None:
+            await self._refuse(scope, receive, send)
+            return
+        from starlette.concurrency import run_in_threadpool
+
+        uid = await run_in_threadpool(
+            lambda: proc_net_socket_uid(client, server, _proc_net_tables())
+        )
+        if uid == os.getuid():  # windows-footgun: ok — only reached when sys.platform == "linux"
+            await self.app(scope, receive, send)
+            return
+        await self._refuse(scope, receive, send)
+
+    async def _refuse(self, scope, receive, send) -> None:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 4403})
             return
+        from starlette.responses import JSONResponse
+
         response = JSONResponse({"detail": "Forbidden: the session belongs to another local account."}, status_code=403)
         await response(scope, receive, send)
 
