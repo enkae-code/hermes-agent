@@ -264,6 +264,19 @@ def test_missing_peer_of_loopback_listener_is_refused(serve_app, monkeypatch):
 
 
 @pytest.mark.platforms("linux")
+def test_wsl_relay_peer_is_not_checked(serve_app, monkeypatch):
+    """Under WSL2 the Windows browser's connection belongs to root (the localhost relay)."""
+    import hermes_cli.web_server_boundary as boundary
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr("hermes_constants.is_wsl", lambda: True)
+    monkeypatch.setattr(boundary, "proc_net_socket_uid", lambda *_: 0)
+    client = TestClient(serve_app.app, client=("127.0.0.1", 40000), base_url="http://127.0.0.1:9119")
+    resp = client.get("/api/status", headers={serve_app._SESSION_HEADER_NAME: serve_app._SESSION_TOKEN})
+    assert resp.status_code == 200
+
+
+@pytest.mark.platforms("linux")
 def test_non_loopback_listener_is_not_checked(serve_app, monkeypatch):
     import hermes_cli.web_server_boundary as boundary
     from fastapi.testclient import TestClient

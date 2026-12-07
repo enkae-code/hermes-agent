@@ -14,6 +14,8 @@ import sys
 import urllib.parse
 from typing import Optional
 
+import hermes_constants
+
 
 # Accepted Host values for loopback binds. DNS rebinding TTL-flips an attacker
 # hostname to 127.0.0.1 so the browser treats it as same-origin; validating Host
@@ -323,6 +325,9 @@ class PeerUidGate:
             scope["type"] not in ("http", "websocket")
             or scope.get("hermes_in_process")  # set only by the in-process self-test; never by a socket
             or sys.platform != "linux"
+            # Under WSL2 the Windows browser arrives through WSL's root-owned localhost relay, so no
+            # owner is identifiable (same policy as the webapp launch link); checking would lock it out.
+            or hermes_constants.is_wsl()
             or getattr(scope["app"].state, "auth_required", False)
         ):
             await self.app(scope, receive, send)
