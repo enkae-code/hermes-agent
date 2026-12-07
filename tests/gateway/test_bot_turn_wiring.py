@@ -45,6 +45,9 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
         def _enforce_agent_cache_cap(self):
             pass
 
+        def _idle_compact_after_for_source(self, source, user_config):
+            return 0
+
     runner = Runner()
     agents = []
     for is_bot in (False, True):
