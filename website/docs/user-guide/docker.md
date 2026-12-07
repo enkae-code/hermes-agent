@@ -323,7 +323,10 @@ docker exec hermes hermes config set webapp.public_url https://dashboard.example
 
 ### The Compose `dashboard` service
 
-The repo's `docker-compose.yml` runs the dashboard as a second container at `127.0.0.1:9119`. Both containers use the host network (`network_mode: host`), so that loopback address is the host's own and the Webapp keeps it:
+The repo's `docker-compose.yml` runs the dashboard as a second container at `127.0.0.1:9119`. Both containers use the host network (`network_mode: host`), so that loopback address is the host's own and the Webapp keeps it.
+
+On Linux, a loopback dashboard without sign-in only answers connections owned by the account it runs as (see [Local accounts](./features/web-dashboard.md#local-accounts-on-a-loopback-dashboard)). The container runs as `HERMES_UID` (10000 by default), so start Compose with `HERMES_UID=$(id -u)` for the account whose browser or `ssh -L` tunnel opens it; otherwise every request gets HTTP 403.
+
 
 1. Point the Webapp at that address:
 

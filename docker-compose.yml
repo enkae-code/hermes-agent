@@ -73,4 +73,6 @@ services:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
     # Localhost-only. For remote access, tunnel via `ssh -L 9119:localhost:9119`.
+    # On Linux the dashboard (no sign-in on loopback) only answers connections owned by
+    # HERMES_UID, so set HERMES_UID=$(id -u) for the account whose browser or tunnel uses it.
     command: ["dashboard", "--host", "127.0.0.1", "--no-open"]

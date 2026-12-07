@@ -93,40 +93,12 @@ def mint_printed_launch_ticket(state) -> str:
 def _loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int | None:
     """Owner UID of the client end of a local TCP connection, from Linux ``/proc/net/tcp*``.
 
-    Both ends of a loopback connection are listed with their socket owner; the client's is
-    the row whose local address is *client* and remote address is *server*. None when absent
-    (another network namespace, a closed connection) or unreadable.
+    None when absent (another network namespace, a closed connection) or unreadable. Shares the
+    serve peer-UID gate's parser, so both checks attribute a connection the same way.
     """
-    def _normal(host: str | bytes, port: int):
-        address = ipaddress.ip_address(host)
-        return getattr(address, "ipv4_mapped", None) or address, port
+    from hermes_cli.web_server_boundary import _proc_net_tables, proc_net_socket_uid
 
-    def _row_address(field: str):
-        host_hex, port_hex = field.split(":")
-        raw = bytes.fromhex(host_hex)
-        # The kernel prints each 32-bit word of the address in host byte order.
-        packed = b"".join(int.from_bytes(raw[i:i + 4], "big").to_bytes(4, sys.byteorder)
-                          for i in range(0, len(raw), 4))
-        return _normal(packed, int(port_hex, 16))
-
-    try:
-        wanted = (_normal(*client), _normal(*server))
-    except ValueError:
-        return None
-    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with open(table, encoding="ascii") as stream:
-                rows = stream.read().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            fields = row.split()
-            try:
-                if (_row_address(fields[1]), _row_address(fields[2])) == wanted:
-                    return int(fields[7])
-            except (IndexError, ValueError):
-                continue
-    return None
+    return proc_net_socket_uid(client, server, _proc_net_tables())
 
 
 def _peer_is_server_user(request: Request, platform: str = sys.platform) -> bool:
