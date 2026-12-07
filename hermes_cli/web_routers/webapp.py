@@ -4,7 +4,6 @@ one-use ticket each browser socket dial mints (``/api/webapp/socket-ticket?socke
 handoffs (child window, auto-opened launch tab) for the private, loopback Webapp session."""
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import os
@@ -17,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from hermes_cli.dashboard_auth.request_utils import _http_origin
+from hermes_cli.web_server_boundary import _proc_net_tables, proc_net_socket_uid
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
     GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, RELAY_SOCKET, SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET)
@@ -96,8 +96,6 @@ def _loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int 
     None when absent (another network namespace, a closed connection) or unreadable. Shares the
     serve peer-UID gate's parser, so both checks attribute a connection the same way.
     """
-    from hermes_cli.web_server_boundary import _proc_net_tables, proc_net_socket_uid
-
     return proc_net_socket_uid(client, server, _proc_net_tables())
 
 

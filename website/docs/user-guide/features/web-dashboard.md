@@ -1659,7 +1659,8 @@ port the upgrade was sent to is that page.
 A reverse proxy on another loopback port that rewrites `Host` to the backend's address (nginx on
 `https://localhost:8443` in front of `127.0.0.1:9119`) needs its address in `dashboard.public_url`
 (`webapp.public_url` for the Webapp). That exact origin (scheme, host and port) is then trusted
-too; other loopback ports still are not. On Linux the proxy must also run as the dashboard's own
+too; other loopback ports still are not. The same rules apply on a `0.0.0.0` or `::` bind: sign-in
+cookies are `SameSite=Lax`, and browsers send them from a page on another port of the same host. On Linux the proxy must also run as the dashboard's own
 account, or the dashboard must use sign-in; see [Local accounts](#local-accounts-on-a-loopback-dashboard).
 
 #### Local accounts on a loopback dashboard
@@ -1667,12 +1668,11 @@ account, or the dashboard must use sign-in; see [Local accounts](#local-accounts
 On Linux, a dashboard bound to a loopback address without sign-in answers only connections whose
 socket belongs to the account the dashboard runs as. A connection from another local account,
 including a browser, `ssh -L` tunnel, reverse proxy or container running under a different user,
-gets HTTP 403 ("the session belongs to another local account"), and WebSocket upgrades are closed
-with 4403. A connection whose owner cannot be determined is refused too. Run the dashboard as the
+gets HTTP 403 ("the session belongs to another local account"), and WebSocket upgrades are refused
+with HTTP 403 too. A connection whose owner cannot be determined is refused too. Run the dashboard as the
 account that uses it, or bind it to a non-loopback address with a sign-in provider, which skips this
 check. Under WSL2 the NAT localhost relay used by the Windows browser is also admitted; see the
-[WSL quickstart](../windows-wsl-quickstart.md). The same rules apply on a `0.0.0.0` or `::` bind: sign-in
-cookies are `SameSite=Lax`, and browsers send them from a page on another port of the same host.
+[WSL quickstart](../windows-wsl-quickstart.md).
 
 A desktop dev build passes the variable to the backends it starts over SSH, and replaces a backend
 it started earlier for a different renderer URL. The sockets Desktop opens to a gateway on the same
