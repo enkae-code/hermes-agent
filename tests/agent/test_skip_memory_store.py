@@ -150,3 +150,23 @@ def test_inbound_bot_cannot_load_store_even_with_an_explicit_memory_selection(
     assert control.bot_turn is False
     assert control.skip_context_files is False
     assert control.prefill_messages == [{"role": "user", "content": "marker"}]
+
+
+def test_bot_agent_never_selects_a_plugin_context_engine(monkeypatch):
+    from types import SimpleNamespace
+    from agent import agent_init
+
+    calls = []
+    monkeypatch.setattr(agent_init, "_select_context_engine", lambda cfg: calls.append(cfg))
+    bot = SimpleNamespace(bot_turn=True)
+    try:
+        agent_init._build_context_engine(bot, {"context": {"engine": "x"}}, None, None, 0, None)
+    except Exception:
+        pass  # only the engine-selection decision matters here
+    assert calls == []
+    human = SimpleNamespace(bot_turn=False)
+    try:
+        agent_init._build_context_engine(human, {"context": {"engine": "x"}}, None, None, 0, None)
+    except Exception:
+        pass
+    assert len(calls) == 1
