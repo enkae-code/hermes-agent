@@ -1826,9 +1826,9 @@ class GatewayInboundMixin(
             message_text = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
         if audio_paths and not bot:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
-        message_text = self._prepend_inbound_media_file_notes(
-            message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
-        message_text = self._prepend_inbound_document_notes(event, message_text)
+        if not bot:  # the notes carry host cache paths and tool hints; a bot turn gets neither
+            message_text = self._prepend_inbound_document_notes(event, self._prepend_inbound_media_file_notes(
+                message_text, audio_file_paths, video_paths, self._inbound_original_names(event)))
         from gateway.session_context_refs import turn_references
         message_text = await turn_references(self, event, source, session_key, message_text)
         if message_text is None:

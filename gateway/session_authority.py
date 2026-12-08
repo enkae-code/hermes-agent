@@ -53,17 +53,6 @@ def admission_row(record):
     return row
 
 
-def _pre_isolation_bot_row(runner, row):
-    """A bot's native row admitted under the route it shared with humans before bot turns got their
-    own session key: its stored route no longer matches, so recovery would refuse the whole session."""
-    native = row['payload'].get('native_text_v1')
-    if not native or 'automation' in native or native.get('source', {}).get('is_bot') is not True:
-        return False
-    from gateway.session_envelope import restore_native_source
-    source = restore_native_source(row['payload'], runner)
-    return runner.session_store._generate_session_key(source) != native['route']
-
-
 @dataclass
 class LiveSession:
     source: object
@@ -716,7 +705,10 @@ class SessionAuthority:
                     raise AuthorityRefusal('admission_conflict')
                 rows = [admission_row(row) for row in authority_persistence(self).admissions.list(
                     session_id=sid, pending_only=False)]
-                stranded = [row for row in rows if _pre_isolation_bot_row(self.runner, row)]
+                unknown = any(row['status'] == 'unknown' for row in rows)
+                from gateway.session_envelope import pre_isolation_bot_payload
+                stranded = [row for row in rows if pre_isolation_bot_payload(self.runner, row['payload'])]
+                await self._cancel_pre_isolation_rows(stranded)
                 rows = [row for row in rows if row not in stranded]
                 native = [row for row in rows if 'native_text_v1' in row['payload']]
                 if not native:
@@ -739,16 +731,27 @@ class SessionAuthority:
                             self, SessionRef(self.profile_id, sid), row, source=source)
                 self._require_admission_open()
                 self.sessions.setdefault(sid, LiveSession(source, route))
-                for row in stranded:  # settled refused: bot input never replays into the shared session
-                    if row['status'] == 'queued':
-                        await self._refuse_head(SessionRef(self.profile_id, sid), row['admission_id'], 'admission_conflict')
-                if any(row['status'] == 'unknown' for row in rows):
+                if unknown:
                     raise AuthorityRefusal('unknown_execution')
                 self._schedule(SessionRef(self.profile_id, sid))
                 results[sid] = 'ready'
             except AuthorityRefusal as exc:
                 results[sid] = exc.reason
         return results
+
+    async def _cancel_pre_isolation_rows(self, rows):
+        """Cancel queued bot rows a pre-isolation process admitted on the route it shared with humans:
+        they never replay into that session. Nothing in this process can observe them (this process
+        never admits that route for a bot), so a committed cancel plus its media is the whole
+        settlement, and it needs no live session (a bot-only session has none to recover)."""
+        from gateway.session_runtime_workers import tracked_write
+        from gateway.session_ingress_media import release_admission_media
+        store = authority_persistence(self)
+        for row in rows:
+            if row['status'] == 'queued':
+                await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch,
+                                                  admission_id=row['admission_id']))
+                await asyncio.to_thread(release_admission_media, store, row['admission_id'])
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None):

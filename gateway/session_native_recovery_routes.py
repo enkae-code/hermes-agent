@@ -3,7 +3,7 @@ import asyncio
 import logging
 from typing import Any
 
-from gateway.session_envelope import restore_native_source
+from gateway.session_envelope import pre_isolation_bot_payload, restore_native_source
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
@@ -27,6 +27,11 @@ def recovered_native_source(runner: Any, authority: Any, entry: Any, owner: str)
     recovery preflight still checks every queued sender before scheduling any work.
     """
     payload = _latest_native(authority, owner)
+    if payload is not None and pre_isolation_bot_payload(runner, payload):
+        # Rare (queued before bot turns got their own key): bind from the newest other native row.
+        payload = next((row.payload for row in reversed(authority_persistence(authority).admissions.list(
+            session_id=owner, pending_only=False)) if 'native_text_v1' in row.payload
+            and not pre_isolation_bot_payload(runner, row.payload)), None)
     if payload is not None:
         try:
             return restore_native_source(payload, runner)

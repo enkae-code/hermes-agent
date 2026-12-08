@@ -368,3 +368,49 @@ def test_bot_turn_never_gets_the_channel_history_backfill():
 
     assert "OWNER-READ CHANNEL HISTORY" not in text(True)
     assert "OWNER-READ CHANNEL HISTORY" in text(False)
+
+
+@pytest.mark.parametrize("is_bot", [True, False])
+def test_a_bot_never_reopens_a_legacy_shared_session_through_the_peer_fallback(tmp_path, monkeypatch, is_bot):
+    from unittest.mock import patch
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with patch("gateway.session.SessionStore._ensure_loaded"):
+        store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig(group_sessions_per_user=False))
+    store._loaded = True
+    bot = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="7", is_bot=True)
+    human = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="7")
+    shared = store._generate_session_key(human)  # the key the bot had before bot turns got their own
+    assert store._generate_session_key(bot) != shared
+    db = storage_handle(tmp_path)
+    # A pre-upgrade shared row whose stored peer is the bot, holding a human's message.
+    seed_session(db, "sid_shared", "telegram", user_id="7", session_key=shared, chat_id="-100", chat_type="group")
+    seed_messages(db, "sid_shared", {"role": "user", "content": "a human's private message"})
+
+    entry = store.get_or_create_session(bot if is_bot else human)
+
+    assert (entry.session_id == "sid_shared") is (not is_bot)  # humans keep continuity on the exact key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_bot_attachment_notes_never_carry_host_cache_paths(is_bot):
+    from gateway.config import GatewayConfig, PlatformConfig
+    from gateway.platforms.event import MessageType
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="fake")})
+    runner.adapters = {}
+    runner._session_model_overrides = {}
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="c", chat_type="dm", user_id="42", is_bot=is_bot)
+    event = MessageEvent(text="look", message_type=MessageType.DOCUMENT, source=source,
+                         media_urls=["/cache/audio.mp3", "/cache/report.pdf"], media_types=["audio/mpeg", "application/pdf"])
+
+    prepared = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
+
+    assert ("/cache/" in prepared) is (not is_bot)

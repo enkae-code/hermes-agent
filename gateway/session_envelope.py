@@ -302,6 +302,20 @@ def restore_native_source(payload, runner=None):
     return source
 
 
+
+def pre_isolation_bot_payload(runner, payload):
+    """A bot's native admission from before bot turns got their own session key: it kept the route it
+    shared with humans, so it must never bind or replay into that session. A bot row whose sender no
+    longer restores counts too (it is refused either way)."""
+    native = payload.get('native_text_v1')
+    if not native or 'automation' in native or native.get('source', {}).get('is_bot') is not True:
+        return False
+    try:
+        source = restore_native_source(payload, runner)
+    except AuthorityRefusal:
+        return True
+    return runner.session_store._generate_session_key(source) != native['route']
+
 def restore_native(payload, runner=None):
     envelope = payload['native_text_v1']
     source = restore_native_source(payload, runner)
