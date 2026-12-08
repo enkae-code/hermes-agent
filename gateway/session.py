@@ -156,6 +156,8 @@ class SessionSource:
         _optional(self._OPTIONAL_TAIL)
         if self.shared_session:
             d["shared_session"] = True
+        if self.is_bot is True:  # spooled/recovered bot events keep their own session key
+            d["is_bot"] = True
         return d
 
     @classmethod
@@ -170,7 +172,7 @@ class SessionSource:
             chat_type=data.get("chat_type", "dm"),
             scope_id=data.get("scope_id", data.get("guild_id")),
             auto_thread_created=bool(data.get("auto_thread_created", False)),
-            shared_session=bool(data.get("shared_session", False)), **plain,
+            shared_session=bool(data.get("shared_session", False)), is_bot=data.get("is_bot") is True, **plain,
         )
 
 

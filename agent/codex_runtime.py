@@ -802,6 +802,9 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         from agent.conversation_compression_checkpoint import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
+    if getattr(agent, "bot_turn", False) is True:  # Codex's native workspace tools cannot be turned off per turn
+        return _turn_result((False, None), messages, api_calls=0, completed=False, error="bot turn refused on codex app-server",
+                            final_response="This agent does not answer other bots on the Codex runtime.")
     _ensure_codex_session(agent, messages)
     try:
         _start_codex_thread(agent)

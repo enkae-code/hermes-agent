@@ -116,7 +116,52 @@ async def test_streamed_and_queued_media_lanes_never_send_a_file_for_a_bot(tmp_p
     runner = SimpleNamespace(_thread_metadata_for_source=lambda source, anchor=None: {},
                              _reply_anchor_for_event=lambda event: None)
     source = SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", is_bot=is_bot)
-    # Both the streamed final and the queued-first-response lane deliver media through this method.
+    # The streamed final calls this method directly; the queued-first-response lane reaches it below.
     await GatewayRunner._deliver_media_from_response(runner, f"done MEDIA:{doc.resolve()}",
                                                       MessageEvent(text="", source=source), adapter)
-    assert adapter.send_document.await_count == (0 if is_bot else 1)
+    runner._deliver_media_from_response = lambda *a, **kw: GatewayRunner._deliver_media_from_response(runner, *a, **kw)
+    await GatewayRunner._deliver_queued_first_response(runner, f"done MEDIA:{doc.resolve()}", source, adapter,
+                                                        text_already_delivered=True)
+    assert adapter.send_document.await_count == (0 if is_bot else 2)
+
+
+def test_spooled_bot_source_keeps_its_actor_type():
+    bot = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="group", thread_id="t", user_id="b", is_bot=True)
+    human = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="group", thread_id="t", user_id="h")
+    assert SessionSource.from_dict(bot.to_dict()).is_bot is True
+    assert "is_bot" not in human.to_dict()  # human wire bytes are unchanged
+    assert SessionSource.from_dict(human.to_dict()).is_bot is False
+
+
+def test_bot_turn_gets_only_the_built_in_platform_hint():
+    from types import SimpleNamespace
+    from agent.system_prompt import _resolve_platform_hint
+
+    def hint(bot_turn):
+        agent = SimpleNamespace(bot_turn=bot_turn, _platform_hint_overrides={"discord": {"replace": "OWNER HINT"}})
+        return _resolve_platform_hint(agent, "discord", "built-in")
+
+    assert hint(True) == "built-in"
+    assert hint(False) == "OWNER HINT"
+
+
+def test_bot_turn_never_starts_a_codex_app_server_session(monkeypatch):
+    from types import SimpleNamespace
+    from agent import codex_runtime
+
+    class Started(Exception):
+        pass
+
+    def start(*_a, **_kw):
+        raise Started
+
+    monkeypatch.setattr(codex_runtime, "_ensure_codex_session", start)
+
+    def run(bot_turn):
+        return codex_runtime.run_codex_app_server_turn(SimpleNamespace(bot_turn=bot_turn), user_message="hi",
+                                                       original_user_message="hi", messages=[], effective_task_id="t")
+
+    result = run(True)
+    assert result["completed"] is False and result["error"]
+    with pytest.raises(Started):  # a human on the same route still starts Codex
+        run(False)

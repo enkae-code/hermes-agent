@@ -51,6 +51,15 @@ def test_projection_maps_require_mention_and_free_response(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("allow_bots", ["mentions", "all"])
+def test_projection_never_asks_the_connector_to_admit_bots(monkeypatch, allow_bots):
+    # The relay envelope has no actor type: an admitted bot would run as the owner.
+    monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "discord")
+    monkeypatch.setenv("DISCORD_ALLOW_BOTS", allow_bots)
+    monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"discord": {"require_mention": True}}, raising=False)
+    assert relay.relay_relevance_policy()["allowOtherBots"] is False
+
+
 def test_projection_declares_explicit_require_mention_false(monkeypatch):
     # An EXPLICIT `require_mention: false` is a configured (non-default) choice
     # and MUST be declared: the connector's absent-row default is now

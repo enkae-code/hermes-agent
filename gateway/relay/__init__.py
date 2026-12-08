@@ -322,8 +322,8 @@ def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
 
     The connector's relevance gate reasons over a platform-agnostic policy keyed by
     ``(tenant, platform, instanceId)``: ``requireAddress`` <- ``require_mention``,
-    ``freeResponseScopes`` <- ``free_response_channels``, ``allowOtherBots`` <-
-    ``{PLATFORM}_ALLOW_BOTS`` in {"mentions","all"}. Read from the platform's config
+    ``freeResponseScopes`` <- ``free_response_channels``, ``allowOtherBots`` always False
+    (the relay envelope has no actor type, so ``{PLATFORM}_ALLOW_BOTS`` cannot be honoured safely). Read from the platform's config
     block (``discord:``), falling back to the bridged top-level keys, then env.
     ``platform`` defaults to the PRIMARY fronted platform. Returns None when relay
     isn't configured or nothing is CONFIGURED to declare, so the connector's default
@@ -366,8 +366,9 @@ def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
         pass
 
     # Same gate as the gateway's own authz_mixin DISCORD_ALLOW_BOTS bypass.
-    allow_bots_env = os.environ.get(f"{platform.upper()}_ALLOW_BOTS", "").lower().strip()
-    allow_other_bots = allow_bots_env in {"mentions", "all"}
+    # Never asked over relay: the relay envelope carries no actor type, so an admitted bot would decode as a
+    # human (SessionSource.is_bot False) and run with the owner's authority. Ask again once the wire marks bots.
+    allow_other_bots = False
 
     if require_mention is None and not free_response and not allow_other_bots:
         return None

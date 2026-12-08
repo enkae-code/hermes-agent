@@ -59,6 +59,8 @@ def _resolve_platform_hint(agent: Any, platform_key: str, default_hint: str) -> 
     for append). Malformed entries fall back to the unmodified default so bad
     config can never break prompt assembly or leak across platforms."""
     overrides = getattr(agent, "_platform_hint_overrides", None)
+    if getattr(agent, "bot_turn", False) is True:
+        return default_hint  # configured hint text is the owner's instructions; a bot turn gets the built-in hint only
     spec = overrides.get(platform_key) if platform_key and isinstance(overrides, dict) else None
     if isinstance(spec, str):
         spec = {"append": spec}
