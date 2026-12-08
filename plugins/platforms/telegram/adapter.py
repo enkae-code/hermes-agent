@@ -5572,8 +5572,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return not self._message_matches_mention_patterns(message)
 
     def _telegram_group_observe_shared_source(self, source):
-        """Return a chat/topic-scoped source for observed Telegram group context."""
-        return dataclasses.replace(source, user_id=None, user_name=None, user_id_alt=None, shared_session=True)
+        """Return a chat/topic-scoped source for observed Telegram group context. Observed chatter is
+        context on the human group route whatever its author, so a sibling bot's suppressed message is
+        not split onto a senderless bot route (addressed bot turns keep their own source instead)."""
+        return dataclasses.replace(source, user_id=None, user_name=None, user_id_alt=None, shared_session=True,
+                                   is_bot=False)
 
     def _telegram_group_observe_attributed_text(self, event: MessageEvent) -> str:
         user_id = event.source.user_id or "unknown"
@@ -5657,8 +5660,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         logger.info(log_fmt, cached.kind, cached.path)
 
     async def _cache_replied_media(self, msg: Any, event: MessageEvent) -> None:
-        """Cache media from the message this turn replies to, if any (see telegram_media_fetch)."""
-        await cache_replied_media(self, msg, event)
+        """Cache media from the message this turn replies to, if any (see telegram_media_fetch). Not for a
+        bot sender: the note would put a host cache path in a bot prompt (bot turns get no media notes)."""
+        if getattr(event.source, "is_bot", False) is not True:
+            await cache_replied_media(self, msg, event)
 
     def _observed_media_source(self, msg: Message):
         """Return (telegram_file_source, filename, mime, default_kind) or Nones."""

@@ -538,3 +538,57 @@ async def test_a_bot_root_dm_never_recovers_into_or_opens_a_telegram_topic(monke
     assert runner._recover_telegram_lobby_thread_id(source) == (None if is_bot else "9")
     assert await runner._transfer_telegram_root_dm(source) == (None if is_bot else ("77", True))
     assert adapter._create_dm_topic.await_count == (0 if is_bot else 1)  # no platform side effect for a bot
+
+
+def test_telegram_observe_mode_keeps_bot_chatter_as_human_context_and_bots_on_their_own_routes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from gateway.config import GatewayConfig
+    from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.session import SessionStore
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with patch("gateway.session.SessionStore._ensure_loaded"):
+        store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    store._loaded = True
+    adapter = object.__new__(TelegramAdapter)
+    for name, value in {"_telegram_observe_unmentioned_group_messages": True, "_is_group_chat": True,
+                        "_telegram_observe_allowed_chats": {"-100"}, "_chat_id_str": "-100",
+                        "_telegram_group_observe_channel_prompt": "observe"}.items():
+        monkeypatch.setattr(adapter, name, lambda *a, _v=value: _v, raising=False)
+
+    def src(user_id, is_bot):
+        return SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id=user_id, is_bot=is_bot)
+
+    def session_for(source):
+        return store.get_or_create_session(source).session_id
+
+    # Observed (suppressed) sibling-bot chatter lands on the same shared route the human group turns use.
+    human_turn = apply_group_observe_attribution(adapter, MessageEvent(
+        text="hi", message_type=MessageType.TEXT, source=src("5", False), raw_message=SimpleNamespace()))
+    assert session_for(adapter._telegram_group_observe_shared_source(src("900", True))) == session_for(human_turn.source)
+
+    # Addressed bot turns keep their sender: two bots never share one transcript, nor the human one.
+    bot_sessions = {session_for(apply_group_observe_attribution(adapter, MessageEvent(
+        text="hi", message_type=MessageType.TEXT, source=src(uid, True), raw_message=SimpleNamespace())).source)
+        for uid in ("900", "901")}
+    assert len(bot_sessions) == 2 and session_for(human_turn.source) not in bot_sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_a_bot_reply_never_caches_replied_media_into_its_prompt(monkeypatch, is_bot):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import plugins.platforms.telegram.adapter as tg
+
+    fetch = AsyncMock()
+    monkeypatch.setattr(tg, "cache_replied_media", fetch)
+    event = SimpleNamespace(source=SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group",
+                                                 user_id="900", is_bot=is_bot))
+
+    await object.__new__(tg.TelegramAdapter)._cache_replied_media(object(), event)
+
+    assert fetch.await_count == (0 if is_bot else 1)  # no host cache path note reaches a bot prompt

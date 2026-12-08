@@ -24,7 +24,8 @@ def apply_group_observe_attribution(adapter, event: MessageEvent) -> MessageEven
         return event
     observe_prompt = adapter._telegram_group_observe_channel_prompt()
     channel_prompt = f"{event.channel_prompt}\n\n{observe_prompt}" if event.channel_prompt else observe_prompt
-    if event.message_type == MessageType.COMMAND:
+    if event.message_type == MessageType.COMMAND or event.source.is_bot is True:
+        # A bot keeps its sender on its own route (bot-turn isolation): two addressed bots never share one.
         return dataclasses.replace(
             event, source=dataclasses.replace(event.source, shared_session=True), channel_prompt=channel_prompt)
     return dataclasses.replace(
