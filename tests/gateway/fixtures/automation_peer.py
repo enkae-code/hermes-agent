@@ -120,6 +120,9 @@ async def probe(root, base, mode):
                 'approvals': {'mode': 'off'},
                 'auxiliary': {'title_generation': {'enabled': False}}}
             (home / 'config.yaml').write_text(json.dumps(cfg))
+            # This websocket-only connector cannot answer POST /relay/policy; model a home whose no-bots policy was
+            # already confirmed, so relay delivery stays fail-soft instead of refused as possibly bot-admitting.
+            (home / 'relay_policy_confirmed.json').write_text('["telegram"]', encoding='utf-8')
             env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
             env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                 OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',

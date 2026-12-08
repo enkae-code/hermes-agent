@@ -762,10 +762,25 @@ def _post_policy(*, policy_url: str, token: str, policy: dict, timeout: float = 
         raise RuntimeError(f"could not reach connector: {exc.reason}") from exc
 
 
-# Platforms where an earlier boot may have asked the connector to admit bots ({PLATFORM}_ALLOW_BOTS set; before
-# allowOtherBots was pinned False) and this boot's overwrite is not yet confirmed (HTTP 200). Relay deliveries for
-# them are refused in authz rather than admitted as humans: the envelope carries no actor type.
+# Platforms whose connector row may still admit bots (a pre-pin boot sent allowOtherBots:true, even if
+# {PLATFORM}_ALLOW_BOTS was removed since) because no allowOtherBots:false declaration from this home has ever
+# been confirmed (HTTP 200). Relay deliveries for them are refused in authz rather than admitted as humans: the
+# envelope carries no actor type. One confirmation is durable (no later boot can send true), so afterwards a failed
+# POST stays fail-soft as §7.3 documents.
 _BOT_DENY_UNCONFIRMED: set[str] = set()
+
+
+def _confirmed_file():
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / "relay_policy_confirmed.json"
+
+
+def _confirmed_platforms() -> set[str]:
+    try:
+        return set(json.loads(_confirmed_file().read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError, TypeError):
+        return set()  # unreadable or absent: unconfirmed, so fail closed
 
 
 def relay_bot_deny_unconfirmed(platform: str) -> bool:
@@ -785,7 +800,8 @@ def send_relay_policy() -> bool:
     dial_url = relay_url()
     if not dial_url:
         return False
-    _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities())  # any earlier boot may have allowed bots
+    confirmed = _confirmed_platforms()
+    _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities() if p not in confirmed)
 
     gateway_id, secret = relay_connection_auth()
     if not gateway_id or not secret:
@@ -816,6 +832,10 @@ def send_relay_policy() -> bool:
         if status == 200:
             any_declared = True
             _BOT_DENY_UNCONFIRMED.discard(platform)
+            if platform not in confirmed:
+                confirmed.add(platform)
+                with contextlib.suppress(OSError):  # unrecorded: the next boot just re-confirms
+                    _confirmed_file().write_text(json.dumps(sorted(confirmed)), encoding="utf-8")
             logger.info(
                 "relay policy declared (platform=%s require_address=%s free_scopes=%d allow_bots=%s)",
                 policy.get("platform"),

@@ -181,3 +181,8 @@ def test_relay_refuses_delivery_until_a_stale_bot_admission_is_overwritten(monke
                            delivered_via_upstream_relay=True)
     runner = object.__new__(GatewayRunner)
     assert runner._principal_authorized(source, allow_adapter_delegation=True) is (post == "ok")
+    # Next boot, connector unreachable: one confirmation is durable (fail-soft), none stays refused.
+    monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", set())
+    monkeypatch.setattr(relay, "_post_policy", lambda **_kw: 503)
+    relay.send_relay_policy()
+    assert runner._principal_authorized(source, allow_adapter_delegation=True) is (post == "ok")
