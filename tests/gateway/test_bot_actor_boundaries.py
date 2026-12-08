@@ -592,3 +592,63 @@ async def test_a_bot_reply_never_caches_replied_media_into_its_prompt(monkeypatc
     await object.__new__(tg.TelegramAdapter)._cache_replied_media(object(), event)
 
     assert fetch.await_count == (0 if is_bot else 1)  # no host cache path note reaches a bot prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_a_bot_sticker_never_reaches_vision(monkeypatch, is_bot):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gateway import sticker_cache
+    import plugins.platforms.telegram.adapter as tg
+    from tools import vision_tools
+
+    vision = AsyncMock(return_value=json.dumps({"success": True, "analysis": "a cat"}))
+    monkeypatch.setattr(vision_tools, "vision_analyze_tool", vision)
+    monkeypatch.setattr(sticker_cache, "get_cached_description", lambda _uid: None)
+    monkeypatch.setattr(sticker_cache, "cache_sticker_description_async", AsyncMock())
+    monkeypatch.setattr(tg, "fetch_telegram_file", AsyncMock(return_value=(None, b"webp")))
+    monkeypatch.setattr(tg, "cache_image_from_bytes_async", AsyncMock(return_value="/cache/s.webp"))
+    adapter = object.__new__(tg.TelegramAdapter)
+    monkeypatch.setattr(adapter, "_accept_update", lambda: None, raising=False)
+    msg = SimpleNamespace(sticker=SimpleNamespace(emoji="x", set_name="s", is_animated=False, is_video=False,
+                                                  file_unique_id="u1"))
+    event = SimpleNamespace(text="", source=SessionSource(platform=Platform.TELEGRAM, chat_id="-100",
+                                                          chat_type="group", user_id="900", is_bot=is_bot))
+
+    await adapter._handle_sticker(msg, event)
+
+    assert vision.await_count == (0 if is_bot else 1)
+    assert "/cache/" not in event.text and "sticker" in event.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_a_bot_voice_clip_never_reaches_stt_for_a_spoken_wake_word(tmp_path, monkeypatch, is_bot):
+    import contextlib
+    import re
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gateway.platforms import helpers
+    from gateway import run_inbound_transcription as transcription
+    from speech.transcription import transcriber
+
+    transcribe = AsyncMock(return_value=("hey hermes", None))
+    monkeypatch.setattr(transcription, "transcribe_one_clip", transcribe)
+    monkeypatch.setattr(transcription, "stt_enabled_for_turn", lambda _runner: True)
+    monkeypatch.setattr(transcriber, "is_stt_enabled", lambda: True)
+    monkeypatch.setattr(helpers, "_sender_may_use_bot", lambda _adapter, _source: True)  # an allowed bot
+    monkeypatch.setattr(helpers, "_gate_stt_scope", contextlib.asynccontextmanager(_noop_scope))
+    clip = tmp_path / "v.ogg"
+    clip.write_bytes(b"ogg")
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="900", is_bot=is_bot)
+
+    clips = await helpers.spoken_mention_clips([str(clip)], [re.compile("hermes")], adapter=SimpleNamespace(),
+                                               source=source)
+
+    assert transcribe.await_count == (0 if is_bot else 1)
+    assert clips == ([] if is_bot else [str(clip)])
+
+
+async def _noop_scope(_adapter, _source):
+    yield

@@ -678,7 +678,9 @@ async def spoken_mention_clips(paths: list[str], patterns, *, adapter: Any = Non
     try:
         async with _gate_stt_scope(adapter, source):
             from speech.transcription.transcriber import is_stt_enabled
-            enabled = stt_enabled_for_turn(getattr(adapter, "gateway_runner", None)) \
+            # A bot's clip never reaches STT, as on the turn path (run_inbound_transcription bot veto).
+            enabled = getattr(source, "is_bot", False) is not True \
+                and stt_enabled_for_turn(getattr(adapter, "gateway_runner", None)) \
                 and _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
             for path in paths if enabled else ():
                 try:

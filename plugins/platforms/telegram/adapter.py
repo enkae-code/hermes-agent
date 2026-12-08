@@ -6250,6 +6250,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.info("[Telegram] Sticker cache hit: %s", sticker.file_unique_id)
             return
         fallback = f"a sticker with emoji {emoji}" if emoji else "a sticker"
+        if getattr(event.source, "is_bot", False) is True:  # a bot never spends the owner's vision provider (bot-turn media veto)
+            event.text = build_sticker_injection(fallback, emoji, set_name)
+            return
         try:
             _, image_bytes = await fetch_telegram_file(sticker, "sticker", local_root(self))
             cached_path = await cache_image_from_bytes_async(bytes(image_bytes), ext=".webp")
