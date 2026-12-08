@@ -417,3 +417,33 @@ async def test_bot_attachment_notes_never_carry_host_cache_paths(is_bot):
     prepared = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
 
     assert ("/cache/" in prepared) is (not is_bot)
+
+
+@pytest.mark.parametrize("bot_reset", [False, True])
+def test_a_human_peer_fallback_never_adopts_or_is_masked_by_a_bot_session(tmp_path, monkeypatch, bot_reset):
+    from unittest.mock import patch
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with patch("gateway.session.SessionStore._ensure_loaded"):
+        store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    store._loaded = True
+    # One sender, both actor classes (Matrix classifies per message), one peer tuple.
+    human = SessionSource(platform=Platform.MATRIX, chat_id="!r:x", chat_type="group", user_id="@u:x")
+    bot = SessionSource(platform=Platform.MATRIX, chat_id="!r:x", chat_type="group", user_id="@u:x", is_bot=True)
+    db = storage_handle(tmp_path)
+    tuple_ = dict(user_id="@u:x", chat_id="!r:x", chat_type="group")
+    seed_session(db, "sid_human", "matrix", session_key="agent:main:matrix:group:!r:x:@u:x:legacy", **tuple_)
+    seed_messages(db, "sid_human", {"role": "user", "content": "human continuity"})
+    seed_session(db, "sid_bot", "matrix", session_key=store._generate_session_key(bot),
+                 end_reason="session_reset" if bot_reset else None, **tuple_)  # a bot /reset is no human boundary
+    seed_messages(db, "sid_bot", {"role": "user", "content": "bot turn"})
+
+    # The human's key misses, so recovery falls back to the peer tuple: it takes its own older row,
+    # never the newer bot session, which neither wins nor hides the human row.
+    assert store.get_or_create_session(human).session_id == "sid_human"
+    if not bot_reset:
+        assert store.get_or_create_session(bot).session_id == "sid_bot"  # exact bot key still recovers

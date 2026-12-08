@@ -240,12 +240,17 @@ _PEER_BY_KEY_SQL = f"""{_PEER_SELECT_HEAD}                  AND s.session_key = 
                          COALESCE(s.last_activity_at, s.started_at) DESC
                 LIMIT 1
                 """
+# The peer tuple has no actor class, and one sender can post as human and as bot (Matrix classifies
+# per message): a bot's session (its key ends ":~bot", gateway.session.build_session_key) is never a
+# human's continuity candidate nor its reset boundary. Only humans use this fallback.
+_NOT_BOT_ROUTE_SQL = "AND COALESCE({alias}.session_key, '') NOT LIKE '%:~bot'"
 _PEER_BY_TUPLE_SQL = f"""{_PEER_SELECT_HEAD}                  AND s.source = ?
                   AND COALESCE(s.user_id, '') = COALESCE(?, '')
                   AND COALESCE(s.chat_id, '') = COALESCE(?, '')
                   AND COALESCE(s.chat_type, '') = COALESCE(?, '')
                   AND COALESCE(s.thread_id, '') = COALESCE(?, '')
                   {_DELEGATE_CHILD_EXCLUSION_SQL}
+                  {_NOT_BOT_ROUTE_SQL.format(alias='s')}
                   AND (? IS NULL OR COALESCE(s.profile_name, ?) = ?)
                   AND (s.ended_at IS NULL OR s.end_reason IN ({_RECOVERABLE_END_REASONS_SQL})
                        OR {_HANDOFF_OWNED_ROW_SQL})
@@ -259,6 +264,7 @@ _PEER_BY_TUPLE_SQL = f"""{_PEER_SELECT_HEAD}                  AND s.source = ?
                         AND COALESCE(b.chat_id, '') = COALESCE(s.chat_id, '')
                         AND COALESCE(b.chat_type, '') = COALESCE(s.chat_type, '')
                         AND COALESCE(b.thread_id, '') = COALESCE(s.thread_id, '')
+                        {_NOT_BOT_ROUTE_SQL.format(alias='b')}
                         AND (? IS NULL OR COALESCE(b.profile_name, ?) = ?)
                         AND b.ended_at IS NOT NULL
                         AND b.end_reason IN ({_RESET_END_REASONS_SQL})

@@ -362,7 +362,9 @@ class InMemoryRoutingRepository:
         if chat_id is None or chat_type is None:
             return None
         wanted = tuple(_blank(value) for value in (user_id, chat_id, chat_type, thread_id))
-        peers = [record for record in records if record.source == source and self._owned_by_store(record)]
+        # A bot session (key ends ":~bot") is never a human's tuple candidate nor its reset boundary.
+        peers = [record for record in records if record.source == source and self._owned_by_store(record)
+                 and not (record.session_key or "").endswith(":~bot")]
         tuple_rows = [
             record
             for record in peers
