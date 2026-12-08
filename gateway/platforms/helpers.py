@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
+from gateway.bot_loop_guard import configured_bot_user  # re-exported: platform plugins classify bot_users
 from gateway.platforms.event import MessageEvent
 from utils import atomic_json_write, publish_new_file
 

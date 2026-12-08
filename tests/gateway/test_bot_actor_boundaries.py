@@ -714,3 +714,63 @@ def test_a_discord_voice_turn_carries_the_speakers_own_actor_class(member_bot, b
     source = GatewayRunner._voice_input_source(adapter, 5, 43, "700")
 
     assert source.is_bot is expected and source.user_id == "43"
+
+
+@pytest.mark.asyncio
+async def test_a_discord_voice_leave_flush_classifies_each_speaker_before_stt():
+    """leave_voice_channel flushes buffered speech straight into _process_voice_input: the same
+    classification as the listen loop applies there, so no bot or unresolved speaker reaches STT."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from gateway.config import PlatformConfig
+    from plugins.platforms.discord.adapter import DiscordAdapter
+
+    human, bot, listed, unknown = 42, 43, 44, 45
+
+    async def fetch_member(uid):
+        raise LookupError(uid)
+
+    receiver = MagicMock()
+    receiver.flush_pending.return_value = [(uid, b"\x00" * 9600) for uid in (human, bot, listed, unknown)]
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake", extra={"bot_users": [str(listed)]}))
+    adapter._voice_text_channels = {1: 700}
+    adapter._voice_receivers[1] = receiver
+    adapter._voice_input_callback = callback = AsyncMock()
+    adapter._is_allowed_user = MagicMock(return_value=True)
+    cached = {human: SimpleNamespace(bot=False), bot: SimpleNamespace(bot=True), listed: SimpleNamespace(bot=False)}
+    guild = SimpleNamespace(get_member=cached.get, fetch_member=fetch_member)
+    adapter._client = SimpleNamespace(get_guild=lambda _gid: guild)
+    stt = MagicMock(return_value={"success": True, "transcript": "play the next song"})
+
+    with patch("plugins.platforms.discord.adapter.VoiceReceiver.pcm_to_wav"), \
+         patch("speech.transcription.transcriber.transcribe_audio", stt):
+        await adapter.leave_voice_channel(1)
+
+    assert stt.call_count == 1
+    assert [c.kwargs["user_id"] for c in callback.await_args_list] == [human]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tapper,resolved", [("777", False), ("12345", True)])
+async def test_a_telegram_approval_button_refuses_a_configured_bot_account(tapper, resolved):
+    """A bot_users account cannot settle an approval by tapping its button; a human still can."""
+    import os
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from gateway.config import PlatformConfig
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={"bot_users": ["777"]}))
+    adapter._bot, adapter._app = AsyncMock(), MagicMock()
+    adapter._approval_state[3] = "agent:main:telegram:group:12345:99"
+    adapter._approval_request_ids[3] = "req-3"
+    query = AsyncMock()
+    query.data = "ea:once:3"
+    query.message = MagicMock(chat_id=12345)
+    query.from_user = MagicMock(id=tapper, first_name="tapper")
+
+    with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
+         patch("approval.gate.resolve_gateway_approval_card", return_value=1) as resolve:
+        await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
+
+    assert resolve.called is resolved
+    assert (3 in adapter._approval_state) is not resolved  # the bot's tap leaves the approval pending

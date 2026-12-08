@@ -305,7 +305,7 @@ from gateway.platforms.helpers import (
     MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
     numbered_clarify_choices, tag_safe_display_name,
 )
-from gateway.platforms.helpers import cancel_task, inline_document_text
+from gateway.platforms.helpers import cancel_task, configured_bot_user, inline_document_text
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
@@ -3794,10 +3794,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue
-                    # A bot speaker (a music or TTS bot, or one listed in bot_users) never reaches STT nor
-                    # becomes a turn; nor does a speaker whose class cannot be resolved (fail closed).
-                    if await self._voice_speaker_is_bot(_vc_guild, user_id) is not False:
-                        continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
                     await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
@@ -3810,7 +3806,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         """The speaker's actor class: True for Discord's bot flag or a configured bot_users id, False for
         a resolved human, None when the member cannot be resolved (get_member is cache-only, so a miss
         is fetched once)."""
-        from gateway.bot_loop_guard import configured_bot_user
         if configured_bot_user(getattr(self, "config", None), user_id):
             return True
         member = guild.get_member(int(user_id)) if guild is not None else None
@@ -3823,8 +3818,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         return None if member is None else getattr(member, "bot", False) is True
 
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
-        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
+        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT.
+
+        Every capture path (the listen loop and the leave flush) lands here, so the speaker is classified
+        here: a bot speaker (Discord's flag or bot_users) or an unresolvable one never reaches STT."""
         from speech.voice_mode_transcript import is_whisper_hallucination
+        guild = self._client.get_guild(guild_id) if self._client is not None else None
+        if await self._voice_speaker_is_bot(guild, user_id) is not False:
+            return
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
         tmp_f.close()
