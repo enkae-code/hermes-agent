@@ -661,22 +661,28 @@ async def test_a_discord_voice_bot_speaker_never_reaches_stt_nor_dispatches():
     from gateway.config import PlatformConfig
     from plugins.platforms.discord.adapter import DiscordAdapter
 
-    human, bot = 42, 43
+    human, bot, listed, unknown, uncached_human = 42, 43, 44, 45, 46
 
-    class _Batch:  # one silence poll: a human and a bot member both finished speaking
+    class _Batch:  # one silence poll: every speaker class finished speaking
         _running = True
 
         def check_silence(self):
             self._running = False
-            return [(human, b"\x00" * 9600), (bot, b"\x00" * 9600)]
+            return [(uid, b"\x00" * 9600) for uid in (human, bot, listed, unknown, uncached_human)]
 
-    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    async def fetch_member(uid):  # get_member misses: one is resolvable, one is not
+        if uid == uncached_human:
+            return SimpleNamespace(bot=False)
+        raise LookupError(uid)
+
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake", extra={"bot_users": [str(listed)]}))
     adapter._voice_text_channels = {1: 700}
     adapter._voice_receivers[1] = _Batch()
     adapter._voice_input_callback = callback = AsyncMock()
     adapter._is_allowed_user = MagicMock(return_value=True)  # e.g. a role the bot member also holds
     adapter._reset_voice_timeout = MagicMock()
-    guild = SimpleNamespace(get_member=lambda uid: SimpleNamespace(bot=uid == bot))
+    cached = {human: SimpleNamespace(bot=False), bot: SimpleNamespace(bot=True), listed: SimpleNamespace(bot=False)}
+    guild = SimpleNamespace(get_member=cached.get, fetch_member=fetch_member)
     adapter._client = SimpleNamespace(get_guild=lambda _gid: guild)
     stt = MagicMock(return_value={"success": True, "transcript": "play the next song"})
 
@@ -684,20 +690,27 @@ async def test_a_discord_voice_bot_speaker_never_reaches_stt_nor_dispatches():
          patch("speech.transcription.transcriber.transcribe_audio", stt):
         await adapter._voice_listen_loop(1)
 
-    assert stt.call_count == 1 and [c.kwargs["user_id"] for c in callback.await_args_list] == [human]
+    # Only resolved humans reach STT and dispatch: no Discord bot, no configured bot_users id, no unresolved speaker.
+    assert stt.call_count == 2
+    assert [c.kwargs["user_id"] for c in callback.await_args_list] == [human, uncached_human]
 
 
-@pytest.mark.parametrize("speaker_is_bot", [True, False])
-def test_a_discord_voice_turn_carries_the_speakers_own_actor_class(speaker_is_bot):
+@pytest.mark.parametrize("member_bot,bot_users,expected", [
+    (True, [], True),        # Discord's bot flag
+    (False, ["43"], True),   # an operator-listed bot without the flag
+    (False, [], False),      # a human, even when a bot ran /voice join
+])
+def test_a_discord_voice_turn_carries_the_speakers_own_actor_class(member_bot, bot_users, expected):
     from types import SimpleNamespace
     from gateway.run import GatewayRunner
 
-    member = SimpleNamespace(bot=speaker_is_bot, display_name="speaker")
+    member = SimpleNamespace(bot=member_bot, display_name="speaker")
     client = SimpleNamespace(get_guild=lambda _gid: SimpleNamespace(get_member=lambda _uid: member),
                              get_channel=lambda _cid: None)
     joined_by_human = SessionSource(platform=Platform.DISCORD, chat_id="700", chat_type="group", user_id="1")
-    adapter = type("_Adapter", (), {"_client": client, "_voice_sources": {5: joined_by_human.to_dict()}})()
+    adapter = type("_Adapter", (), {"_client": client, "_voice_sources": {5: joined_by_human.to_dict()},
+                                    "config": SimpleNamespace(extra={"bot_users": bot_users})})()
 
     source = GatewayRunner._voice_input_source(adapter, 5, 43, "700")
 
-    assert source.is_bot is speaker_is_bot and source.user_id == "43"
+    assert source.is_bot is expected and source.user_id == "43"

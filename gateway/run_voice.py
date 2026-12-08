@@ -359,7 +359,8 @@ class GatewayVoiceMixin:
                 source.chat_name, source.chat_topic = current
         # The speaker's own class, never the /voice join invoker's: a bot member's turn takes every
         # bot-turn rule (ALLOW_BOTS auth, its own ":~bot" route, the media and tool vetoes).
-        source.is_bot = getattr(member, "bot", False) is True
+        from gateway.bot_loop_guard import configured_bot_user
+        source.is_bot = getattr(member, "bot", False) is True or configured_bot_user(getattr(adapter, "config", None), user_id)
         # Serialization drops transport provenance; auth must still follow the receiving bot.
         source._transport_adapter_ref = weakref.ref(adapter)
         return source

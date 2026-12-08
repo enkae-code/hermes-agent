@@ -30,6 +30,11 @@ from plugins.platforms.discord.adapter import DiscordAdapter, VoiceReceiver
 _GUILD, _USER = 1, 42
 
 
+def _human_client() -> SimpleNamespace:
+    """A connected client whose guild resolves every speaker as a human member (bots are refused before STT)."""
+    return SimpleNamespace(get_guild=lambda _gid: SimpleNamespace(get_member=lambda _uid: SimpleNamespace(bot=False)))
+
+
 class _OneBatchReceiver:
     """One check_silence() batch of two utterances, both completed while bound to channel 700."""
 
@@ -48,6 +53,7 @@ class _OneBatchReceiver:
 ])
 async def test_transcribed_utterance_keeps_its_captured_binding(bound_after: int, dispatched: int) -> None:
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._client = _human_client()
     adapter._voice_text_channels = {_GUILD: 700}
     adapter._voice_receivers[_GUILD] = cast(VoiceReceiver, _OneBatchReceiver())
     adapter._voice_input_callback = callback = AsyncMock()
@@ -108,6 +114,7 @@ async def _voice_join_from(adapter: DiscordAdapter, chat_id: str, tmp_path: Path
 
 def _listening_adapter() -> tuple[DiscordAdapter, VoiceReceiver]:
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._client = _human_client()
     receiver = VoiceReceiver(SimpleNamespace())
     receiver._ssrc_to_user[_SSRC] = _USER
     adapter._voice_receivers[_GUILD] = receiver

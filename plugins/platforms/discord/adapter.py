@@ -3794,9 +3794,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue
-                    # A bot member's speech (a music or TTS bot) never reaches STT nor becomes a turn.
-                    # ponytail: get_member is cache-only; a missed bot is still marked is_bot by _voice_input_source.
-                    if getattr(_vc_guild.get_member(int(user_id)) if _vc_guild is not None else None, "bot", False) is True:
+                    # A bot speaker (a music or TTS bot, or one listed in bot_users) never reaches STT nor
+                    # becomes a turn; nor does a speaker whose class cannot be resolved (fail closed).
+                    if await self._voice_speaker_is_bot(_vc_guild, user_id) is not False:
                         continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
@@ -3805,6 +3805,22 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             pass
         except Exception as e:
             logger.error("Voice listen loop error: %s", e, exc_info=True)
+
+    async def _voice_speaker_is_bot(self, guild, user_id: int) -> bool | None:
+        """The speaker's actor class: True for Discord's bot flag or a configured bot_users id, False for
+        a resolved human, None when the member cannot be resolved (get_member is cache-only, so a miss
+        is fetched once)."""
+        from gateway.bot_loop_guard import configured_bot_user
+        if configured_bot_user(getattr(self, "config", None), user_id):
+            return True
+        member = guild.get_member(int(user_id)) if guild is not None else None
+        if member is None and guild is not None:
+            try:
+                member = await asyncio.wait_for(guild.fetch_member(int(user_id)), timeout=10)
+            except Exception as exc:  # health: allow BLE001 -- an unresolvable speaker is refused, never a crash
+                logger.info("Voice input from user %s dropped: member not resolved (%s)", user_id, exc)
+                return None
+        return None if member is None else getattr(member, "bot", False) is True
 
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
         """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
