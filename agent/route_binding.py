@@ -67,6 +67,9 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap.
     ``commit_pool_choice=False`` leaves the pool's pick uncounted in ``agent._route_pool_choice``
     for a caller that may still refuse the route (it calls ``.commit()`` once it keeps it)."""
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if getattr(agent, "bot_turn", False) is True and _is_external_process_provider(provider):
+        return None  # a bot never binds a runtime whose CLI tools and fs callbacks act on the owner's host
     from agent.chat_completion_helpers import (
         _fallback_api_mode_resolved, _rebind_fallback_credential_pool,
         _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,

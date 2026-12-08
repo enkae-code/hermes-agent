@@ -365,12 +365,13 @@ def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
     except Exception:
         pass
 
-    # Same gate as the gateway's own authz_mixin DISCORD_ALLOW_BOTS bypass.
     # Never asked over relay: the relay envelope carries no actor type, so an admitted bot would decode as a
     # human (SessionSource.is_bot False) and run with the owner's authority. Ask again once the wire marks bots.
     allow_other_bots = False
+    # Still declared when {PLATFORM}_ALLOW_BOTS is set: a full replace overwrites an earlier allowOtherBots:true row.
+    bots_configured = os.environ.get(f"{platform.upper()}_ALLOW_BOTS", "").lower().strip() in {"mentions", "all"}
 
-    if require_mention is None and not free_response and not allow_other_bots:
+    if require_mention is None and not free_response and not bots_configured:
         return None
     return {
         "platform": platform,
