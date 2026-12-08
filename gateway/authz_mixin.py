@@ -749,7 +749,10 @@ class GatewayAuthorizationMixin:
             source.delivered_via_upstream_relay is True
             or self._adapter_flag(source.platform, "authorization_is_upstream", adapter_profile)
         ):
-            return True
+            from gateway.relay import relay_bot_deny_unconfirmed
+            # A stale connector row may still admit bots (decoded as humans): fail closed until overwritten.
+            return not (source.delivered_via_upstream_relay is True
+                        and relay_bot_deny_unconfirmed(getattr(source.platform, "value", source.platform)))
         # Chat-scoped group allowlists must work with ``user_id is None`` (anonymous admins,
         # sender_chat posts, channel broadcasts).
         if is_group and source.chat_id:

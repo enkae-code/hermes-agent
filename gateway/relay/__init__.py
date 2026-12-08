@@ -762,6 +762,16 @@ def _post_policy(*, policy_url: str, token: str, policy: dict, timeout: float = 
         raise RuntimeError(f"could not reach connector: {exc.reason}") from exc
 
 
+# Platforms where an earlier boot may have asked the connector to admit bots ({PLATFORM}_ALLOW_BOTS set; before
+# allowOtherBots was pinned False) and this boot's overwrite is not yet confirmed (HTTP 200). Relay deliveries for
+# them are refused in authz rather than admitted as humans: the envelope carries no actor type.
+_BOT_DENY_UNCONFIRMED: set[str] = set()
+
+
+def relay_bot_deny_unconfirmed(platform: str) -> bool:
+    return platform in _BOT_DENY_UNCONFIRMED
+
+
 def send_relay_policy() -> bool:
     """Declare this gateway's relevance policy to the connector, per fronted platform,
     at boot AFTER the per-gateway secret is resolved. The connector enforces it on
@@ -775,6 +785,8 @@ def send_relay_policy() -> bool:
     dial_url = relay_url()
     if not dial_url:
         return False
+    _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities()
+                                 if os.environ.get(f"{p.upper()}_ALLOW_BOTS", "").lower().strip() in {"mentions", "all"})
 
     gateway_id, secret = relay_connection_auth()
     if not gateway_id or not secret:
@@ -804,6 +816,7 @@ def send_relay_policy() -> bool:
             continue
         if status == 200:
             any_declared = True
+            _BOT_DENY_UNCONFIRMED.discard(platform)
             logger.info(
                 "relay policy declared (platform=%s require_address=%s free_scopes=%d allow_bots=%s)",
                 policy.get("platform"),

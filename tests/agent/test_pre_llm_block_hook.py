@@ -133,30 +133,28 @@ def test_bot_cold_restore_does_not_adopt_or_repin_human_prefix(provider_url, tmp
         store.close()
 
 
-def test_bot_turn_skips_pre_llm_context_and_veto_only(provider_url, tmp_path, monkeypatch):
+def test_bot_turn_honours_operator_vetoes_but_never_gets_hook_context(provider_url, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     from hermes_cli.plugins import invoke_hook as original_invoke_hook
 
     store = open_persistence(profile_scope(home=tmp_path))
-    calls = []
+    results = [{"context": "BOT-PRIVATE-CONTEXT"}, {"action": "block", "message": BLOCK_MSG}]
     def spy(hook, **kwargs):
         if hook == "pre_llm_call":
-            calls.append(hook)
-            return [{"context": "BOT-PRIVATE-CONTEXT"}, {"action": "block", "message": BLOCK_MSG}]
+            return list(results)
         return original_invoke_hook(hook, **kwargs)
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", spy)
     try:
-        agent = _agent(provider_url, store, bot_turn=True)
-        result = agent.run_conversation("question", conversation_history=[], task_id="t")
-        assert calls == []
-        assert result["final_response"] == "MODEL-ANSWER"
-        assert len(_Provider.chat_requests) == 1
-        assert "BOT-PRIVATE-CONTEXT" not in json.dumps(_Provider.chat_requests)
-        assert BLOCK_MSG not in json.dumps(_Provider.chat_requests)
-        human = _agent(provider_url, store)
-        assert human.run_conversation("look up " + SECRET, conversation_history=[], task_id="t")["final_response"] == BLOCK_MSG
-        assert calls == ["pre_llm_call"]
-        assert len(_Provider.chat_requests) == 1
+        n = len(_Provider.chat_requests)
+        for bot_turn in (True, False):  # a veto stops both actors before any provider call
+            agent = _agent(provider_url, store, bot_turn=bot_turn)
+            assert agent.run_conversation("question", conversation_history=[], task_id="t")["final_response"] == BLOCK_MSG
+        assert len(_Provider.chat_requests) == n
+        results.pop()  # context only: the bot is answered without it
+        bot = _agent(provider_url, store, bot_turn=True)
+        assert bot.run_conversation("question", conversation_history=[], task_id="t")["final_response"] == "MODEL-ANSWER"
+        assert len(_Provider.chat_requests) == n + 1
+        assert "BOT-PRIVATE-CONTEXT" not in json.dumps(_Provider.chat_requests[n:])
     finally:
         store.close()
 

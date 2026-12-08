@@ -934,10 +934,9 @@ def _collect_pre_llm_call_context(
     runaway plugin can't inflate every subsequent turn's prompt. Each
     ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
     without a message is ignored, as for ``pre_tool_call``."""
-    if getattr(agent, "bot_turn", False) is True:
-        if blocks is not None and _bot_reaches_external_runtime(agent):
-            blocks.append("This agent does not answer other bots on an external-process runtime.")
-        return ""
+    bot = getattr(agent, "bot_turn", False) is True  # operator vetoes still apply; hook context never reaches a bot
+    if bot and blocks is not None and _bot_reaches_external_runtime(agent):
+        blocks.append("This agent does not answer other bots on an external-process runtime.")
     if getattr(agent, "_persist_disabled", False):
         return ""
     try:
@@ -971,6 +970,8 @@ def _collect_pre_llm_call_context(
                 _msg = r.get("message")
                 if blocks is not None and isinstance(_msg, str) and _msg.strip():
                     blocks.append(_msg.strip())
+                continue
+            if bot:
                 continue
             if isinstance(r, dict) and r.get("context"):
                 _piece = str(r["context"])

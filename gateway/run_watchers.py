@@ -171,6 +171,9 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 # window checked below belong to the old chat, not the one the route now serves.
                 if entry is None or entry.origin is None or entry.session_id != claimed_session:
                     return
+                # A bot chat compacts only inside its own turn, under the bot actor scope (no owner-scope job).
+                if getattr(entry.origin, "is_bot", False) is True or getattr(live_agent, "bot_turn", False) is True:
+                    return
                 with self._profile_scope_for_source(entry.origin):
                     live = authority.sessions.get(owner) if authority is not None else None
                     # The FIFO claim waits on ``claim_gate`` (as behind ``/compress``): a message

@@ -206,3 +206,53 @@ async def test_a_bot_never_consumes_the_owner_first_contact_offer(monkeypatch):
     bot = SessionSource(platform=Platform.DISCORD, chat_id="c1", chat_type="dm", user_id="b", is_bot=True)
     await runner._hmwa_first_contact_notes(bot, [], notes)
     assert notes == []
+
+
+def test_bot_reply_text_is_never_probed_against_host_paths(monkeypatch, tmp_path):
+    import contextvars
+
+    from agent.actor_scope import bot_actor
+    from gateway.platforms import base
+
+    probes = []
+    monkeypatch.setattr(base, "validate_media_delivery_path", lambda p, **k: probes.append(p) or p)
+    text = f"see MEDIA:{tmp_path}/secret-report here"
+
+    def shown(is_bot):
+        bot_actor.set(is_bot)
+        return BasePlatformAdapter.strip_media_directives_for_display(text)
+
+    assert contextvars.copy_context().run(shown, True) == text and probes == []  # literal, nothing probed
+    assert contextvars.copy_context().run(shown, False) != text and probes  # a human's validated tag is stripped
+
+
+@pytest.mark.asyncio
+async def test_bot_reply_skips_media_parsing_entirely(monkeypatch):
+    adapter = _Adapter()
+    monkeypatch.setattr(adapter, "extract_media", lambda r: (_ for _ in ()).throw(AssertionError("parsed")))
+    event = MessageEvent(text="q", source=SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="dm",
+                                                        user_id="b", is_bot=True))
+    out = await adapter._extract_response_content("MEDIA:/etc/hostname", event, "k", is_ephemeral_response=False)
+    assert "MEDIA:/etc/hostname" in str(out)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_deferred_compaction_never_runs_a_bot_chat_in_owner_scope(monkeypatch, is_bot):
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    origin = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="dm", user_id="u", is_bot=is_bot)
+    entry = SimpleNamespace(origin=origin, session_id="s")
+    runner._cache_expiry_route = lambda key: (None, entry, None)
+    runner._profile_scope_for_source = lambda _o: contextlib.nullcontext()
+    ran = []
+    async def _compact(*a):
+        ran.append(a)
+    runner._compact_claimed_session = _compact
+    await runner._compact_before_cache_expiry("k", SimpleNamespace(session_id="s"), asyncio.Semaphore(1))
+    assert bool(ran) is (not is_bot)

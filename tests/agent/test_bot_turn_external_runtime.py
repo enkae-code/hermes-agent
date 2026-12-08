@@ -90,3 +90,18 @@ def test_bot_text_never_decodes_into_moa_routing(monkeypatch, bot_turn):
     with pytest.raises(_Stop):
         conversation_loop._run_conversation_turn(SimpleNamespace(bot_turn=bot_turn), "moa-encoded text")
     assert decoded == ([] if bot_turn else ["moa-encoded text"])
+
+
+def test_auxiliary_resolver_never_builds_an_external_process_client_for_a_bot(monkeypatch):
+    from agent import auxiliary_client
+
+    made = []
+    profile = SimpleNamespace(create_client=lambda **kw: made.append(kw) or object())  # a plugin shim, not ACPClient
+    monkeypatch.setattr("providers.get_provider_profile", lambda name: profile)
+    monkeypatch.setattr(auxiliary_client, "_route_client", lambda req, client, model: (client, model))
+    req = SimpleNamespace(provider="fake-acp", model="m", main_runtime=None)
+    creds = {"api_key": "k", "base_url": "acp+tcp://127.0.0.1:9"}
+
+    assert _in_bot_scope(lambda: auxiliary_client._resolve_external_process_branch(req, creds)) == (None, None)
+    assert made == []
+    assert auxiliary_client._resolve_external_process_branch(req, creds)[1] == "m"  # a human still gets it

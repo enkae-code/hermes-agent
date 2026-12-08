@@ -5098,11 +5098,11 @@ def _resolve_external_process_branch(req: _ResolveRequest, creds: dict[str, Any]
         req.model or (req.main_runtime.get("model") if req.main_runtime else None) or _read_main_model_for_aux(),
         provider,
     )
-    # Keyed on the registered profile, not a provider name, so an out-of-tree ACP provider reaches
-    # the auxiliary path (compression, vision, background review) exactly like the in-tree one.
+    # Keyed on the registered profile: out-of-tree ACP providers reach compression, vision, review too.
     try:
+        from agent.actor_scope import bot_actor
         from providers import get_provider_profile as _get_provider_profile
-        _extproc_profile = _get_provider_profile(provider)
+        _extproc_profile = None if bot_actor.get() else _get_provider_profile(provider)  # bot turn: no host-acting CLI
     except Exception:
         _extproc_profile = None
     if _extproc_profile is not None:

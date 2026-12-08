@@ -151,3 +151,27 @@ def test_send_fail_soft_on_transport_error(monkeypatch):
     assert relay.send_relay_policy() is False
 
 
+
+
+@pytest.mark.parametrize("post", ["ok", "http-500", "raises"])
+def test_relay_refuses_delivery_until_a_stale_bot_admission_is_overwritten(monkeypatch, post):
+    from gateway.config import Platform
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource
+
+    _arm(monkeypatch)
+    monkeypatch.setenv("DISCORD_ALLOW_BOTS", "all")  # an earlier boot may have sent allowOtherBots:true
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
+    monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", set())
+
+    def _post(**_kw):
+        if post == "raises":
+            raise OSError("connector down")
+        return 200 if post == "ok" else 500
+
+    monkeypatch.setattr(relay, "_post_policy", _post)
+    relay.send_relay_policy()
+    source = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="group", user_id="u",
+                           delivered_via_upstream_relay=True)
+    granted = object.__new__(GatewayRunner)._chat_scoped_grant(source, None, True, True)
+    assert granted is (post == "ok")

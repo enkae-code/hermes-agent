@@ -3205,10 +3205,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     @staticmethod
     def strip_media_directives_for_display(text: str) -> str:
-        """Strip MEDIA: directives from streamed/display text. Known-extension tags are
-        removed unconditionally (as ``MEDIA_TAG_CLEANUP_RE``); extension-less tags only when
-        ``validate_media_delivery_path`` accepts the path, so undeliverable paths stay visible."""
-        if not _has_media_directives(text):
+        """Strip MEDIA: directives from streamed/display text: known-extension tags always, extension-less
+        ones only when ``validate_media_delivery_path`` accepts the path. A bot turn's text stays literal."""
+        from agent.actor_scope import bot_actor
+        if bot_actor.get() or not _has_media_directives(text):  # no host-path probing for a bot
             return text
         return re.sub(r'\n{3,}', '\n\n', _strip_media_tag_directives(text)).rstrip()
 
@@ -4255,8 +4255,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # The handler's routed profile scope is gone by now; Docker MEDIA translation and the
         # bare-path validator infer the sandbox from the ACTIVE profile (#109024).
         with self._media_delivery_scope(event.source):
-            media_files, response = self.extract_media(response)
-            bot = getattr(event.source, "is_bot", False) is True  # a bot turn has no file authority
+            bot = getattr(event.source, "is_bot", False) is True  # no file authority, no path probing: text stays literal
+            media_files, response = ([], response) if bot else self.extract_media(response)
             media_files = [] if bot else self.filter_media_delivery_paths(media_files, session_key=session_key)
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
