@@ -80,7 +80,7 @@ def test_bot_first_turn_never_seeds_the_session_prompt(provider_url, tmp_path, m
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     store = open_persistence(profile_scope(home=tmp_path))
     try:
-        bot = _agent(provider_url, store, bot_turn=True)
+        bot = _agent(provider_url, store, bot_turn=True, enabled_toolsets=["file"])  # only bot_turn differs
         bot.run_conversation("bot first", conversation_history=[], task_id="t")
         bot_sys = _Provider.chat_requests[-1]["messages"][0]["content"]
         bot_tools = _Provider.chat_requests[-1].get("tools")

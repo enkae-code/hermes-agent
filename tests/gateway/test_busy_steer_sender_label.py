@@ -33,7 +33,12 @@ async def _inject(route, source, tmp_path, monkeypatch):
     event = MessageEvent(text="/steer check the logs" if route == "explicit" else "check the logs",
                          source=source, message_id="m2")
     receiver = _Receiver()
-    outcome = None
+    outcome, queued = None, []
+    runner._queue_or_replace_pending_event = lambda key, ev: queued.append((key, ev))
+
+    async def queue_command(ev, key, _source):  # the /steer -> /queue path
+        queued.append((key, ev))
+    runner._busy_queue_command = queue_command
     runner._session_state("key").turn.agent = receiver
     if route == "explicit":
         await runner._busy_steer_command(event, "key", source)
@@ -44,6 +49,10 @@ async def _inject(route, source, tmp_path, monkeypatch):
     else:
         outcome = await runner._resolve_busy_steer_or_redirect(
             event, "key", "interrupt" if route == "redirect" else "steer", receiver)
+    if route in ("normal", "redirect"):  # the caller queues on this outcome
+        assert outcome.effective_mode == "queue" or getattr(source, "is_bot", False) is not True
+    elif getattr(source, "is_bot", False) is True:
+        assert [(k, ev.source.is_bot) for k, ev in queued] == [("key", True)], "bot message must be queued, not dropped"
     return receiver.payload, outcome
 
 
@@ -52,10 +61,9 @@ async def _inject(route, source, tmp_path, monkeypatch):
 async def test_bot_message_is_not_steered_or_redirected(route, tmp_path, monkeypatch):
     bot = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
                         user_name="Ticket Bot", is_bot=True)
-    payload, outcome = await _inject(route, bot, tmp_path, monkeypatch)
+    payload, outcome = await _inject(route, bot, tmp_path, monkeypatch)  # _inject asserts it was queued
     assert payload is None
-    if route in ("normal", "redirect"):  # the caller then queues it as the bot's own turn
-        assert outcome.effective_mode == "queue" and not (outcome.steered or outcome.redirected)
+    assert outcome is None or not (outcome.steered or outcome.redirected)
 
 
 @pytest.mark.asyncio

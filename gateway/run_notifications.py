@@ -247,6 +247,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         Explicit means ``MEDIA:`` directives and markdown/HTML image tags — the two contracts the
         non-streaming chain turns into attachments. See #20834 and #141806.
         """
+        if getattr(event.source, "is_bot", False) is True:
+            return False  # a bot turn has no file authority (every streamed/queued media lane lands here)
         from urllib.parse import quote as _quote
         from gateway.runtime_footer import caption_landed, caption_with_footer
         captioned = False

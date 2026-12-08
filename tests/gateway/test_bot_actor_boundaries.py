@@ -96,3 +96,27 @@ def test_bot_turn_gets_no_session_channel_or_profile_prompt():
     assert prompt(True) == ""
     human = prompt(False)
     assert all(s in human for s in ("OWNER SESSION CONTEXT", "OWNER CHANNEL", "OWNER PROFILE PROMPT"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_streamed_and_queued_media_lanes_never_send_a_file_for_a_bot(tmp_path, monkeypatch, is_bot):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gateway.run import GatewayRunner
+
+    root = tmp_path / "media"
+    root.mkdir()
+    doc = root / "owner-notes.txt"
+    doc.write_text("private")
+    monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (root.resolve(),))
+    adapter = SimpleNamespace(name="test", extract_media=BasePlatformAdapter.extract_media,
+                              extract_images=BasePlatformAdapter.extract_images,
+                              send_document=AsyncMock(return_value=SendResult(success=True, message_id="d")))
+    runner = SimpleNamespace(_thread_metadata_for_source=lambda source, anchor=None: {},
+                             _reply_anchor_for_event=lambda event: None)
+    source = SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", is_bot=is_bot)
+    # Both the streamed final and the queued-first-response lane deliver media through this method.
+    await GatewayRunner._deliver_media_from_response(runner, f"done MEDIA:{doc.resolve()}",
+                                                      MessageEvent(text="", source=source), adapter)
+    assert adapter.send_document.await_count == (0 if is_bot else 1)
