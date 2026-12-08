@@ -10,7 +10,7 @@ import dataclasses
 import pytest
 
 
-async def _old_process_then_recover(tmp_path, monkeypatch, *, with_human, pre_isolation=True, adapter_up=True):
+async def _old_process_then_recover(tmp_path, monkeypatch, *, with_human, pre_isolation=True, adapter_up=True, routing_change=False):
     from gateway.config import GatewayConfig, Platform, PlatformConfig
     from gateway.platforms.base import SendResult
     from gateway.platforms.event import MessageEvent
@@ -60,7 +60,9 @@ async def _old_process_then_recover(tmp_path, monkeypatch, *, with_human, pre_is
         await first.admit_native(ev)
     shared = current_key(dataclasses.replace(bot, is_bot=False))
     assert current_key(bot) != shared  # the precondition: this build keys bots apart
-    monkeypatch.setattr(store, '_generate_session_key', current_key)  # the upgraded process
+    # The upgraded process; a routing change re-keys every actor (e.g. a thread or namespace policy).
+    monkeypatch.setattr(store, '_generate_session_key',
+                        (lambda source: 'moved:' + current_key(source)) if routing_change else current_key)
 
     if not adapter_up:
         runner.adapters = {}  # the platform has not reconnected yet at recovery
@@ -106,5 +108,17 @@ async def test_a_bot_row_whose_adapter_is_not_up_yet_stays_queued_for_the_next_r
         (bot_row,) = rows.values()
         assert bot_row.status == 'queued', outcome  # as on base: refused now, retried at reconnect
         assert outcome[sid] != 'ready' and scheduled == []
+    finally:
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_current_bot_row_survives_a_routing_change_instead_of_being_cancelled(tmp_path, monkeypatch):
+    runner, outcome, scheduled, rows, _sid = await _old_process_then_recover(
+        tmp_path, monkeypatch, with_human=False, pre_isolation=False, routing_change=True)
+    try:
+        (bot_row,) = rows.values()
+        assert bot_row.status == 'queued', outcome  # as on base: the route check refuses, the row is kept
+        assert scheduled == []
     finally:
         runner.session_store.close_all_db_handles()

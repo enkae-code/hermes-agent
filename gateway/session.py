@@ -769,9 +769,14 @@ def build_session_key(
     if chat_id:
         parts.append(chat_id)
     # DMs put the participant before the thread; groups/threads put it after.
-    user_part = [str(participant_id)] if isolate_user and participant_id else (["bot"] if is_bot else [])
+    user_part = [str(participant_id)] if isolate_user and participant_id else []
     thread_part = [thread_id] if thread_id else []
     parts += user_part + thread_part if is_dm else thread_part + user_part
+    if is_bot:
+        # Trailing marker: no human key (current or pre-isolation) ever names a bot route, so a bot
+        # never inherits a transcript written with owner context. Prefix parsers are unaffected.
+        # ponytail: a human whose last key segment is literally "~bot" would collide; no platform id seen starts with "~".
+        parts.append("~bot")
     return ":".join(str(part) for part in parts)
 
 

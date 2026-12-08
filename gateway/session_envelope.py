@@ -315,7 +315,12 @@ def pre_isolation_bot_payload(runner, payload):
         source = restore_native_source(payload, runner)
     except AuthorityRefusal:
         return False
-    return runner.session_store._generate_session_key(source) != native['route']
+    # Positive evidence only: the row names exactly the route this sender had as a human-keyed actor.
+    # Any other mismatch (routing-policy or namespace change) keeps the base path, which keeps the row.
+    human = copy(source)  # copy, not replace: the restored transport link is not a dataclass field
+    human.is_bot = False
+    key = runner.session_store._generate_session_key
+    return native['route'] == key(human) != key(source)
 
 def restore_native(payload, runner=None):
     envelope = payload['native_text_v1']

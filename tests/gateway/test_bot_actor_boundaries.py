@@ -23,6 +23,7 @@ def test_bot_and_human_in_one_place_never_share_a_session_key(chat_type, thread_
     assert key("helper-bot", True) != human
     assert key("human", False) == human  # the human's own key is unchanged and stable
     assert key("helper-bot", True) == key("helper-bot", True)
+    assert key("helper-bot", True) != key("helper-bot", False)  # never its pre-isolation (owner-context) key
 
 
 def test_bot_without_a_user_id_still_gets_its_own_key():
@@ -55,7 +56,7 @@ class _Adapter(BasePlatformAdapter):
 async def test_bot_reply_never_attaches_a_host_file(tmp_path):
     secret = tmp_path / "owner-notes.txt"
     secret.write_text("private")
-    reply = f"here it is MEDIA:{secret}\nalso {secret}"
+    reply = f"here it is MEDIA:{secret}\nalso {secret}\n![chart](https://example.com/chart.png)"
 
     async def extract(is_bot):
         source = SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", is_bot=is_bot)
@@ -63,9 +64,10 @@ async def test_bot_reply_never_attaches_a_host_file(tmp_path):
         return await _Adapter()._extract_response_content(reply, event, "", is_ephemeral_response=False)
 
     bot = await extract(True)
-    assert bot.media_files == [] and bot.local_files == []
+    assert bot.media_files == [] and bot.local_files == [] and bot.images == []
+    assert "![chart](https://example.com/chart.png)" in bot.text_content  # literal text, never fetched
     human = await extract(False)
-    assert human.media_files or human.local_files
+    assert (human.media_files or human.local_files) and human.images
 
 
 def test_bot_session_never_autoloads_a_channel_bound_skill(monkeypatch):
@@ -370,8 +372,9 @@ def test_bot_turn_never_gets_the_channel_history_backfill():
     assert "OWNER-READ CHANNEL HISTORY" in text(False)
 
 
+@pytest.mark.parametrize("per_user", [False, True])
 @pytest.mark.parametrize("is_bot", [True, False])
-def test_a_bot_never_reopens_a_legacy_shared_session_through_the_peer_fallback(tmp_path, monkeypatch, is_bot):
+def test_a_bot_never_reopens_a_legacy_shared_session_through_the_peer_fallback(tmp_path, monkeypatch, is_bot, per_user):
     from unittest.mock import patch
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
@@ -380,7 +383,7 @@ def test_a_bot_never_reopens_a_legacy_shared_session_through_the_peer_fallback(t
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     with patch("gateway.session.SessionStore._ensure_loaded"):
-        store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig(group_sessions_per_user=False))
+        store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig(group_sessions_per_user=per_user))
     store._loaded = True
     bot = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="7", is_bot=True)
     human = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="7")

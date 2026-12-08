@@ -4258,7 +4258,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             bot = getattr(event.source, "is_bot", False) is True  # no file authority, no path probing: text stays literal
             media_files, response = ([], response) if bot else self.extract_media(response)
             media_files = [] if bot else self.filter_media_delivery_paths(media_files, session_key=session_key)
-            images, text_content = self.extract_images(response)
+            images, text_content = ([], response) if bot else self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
             # the body for extract_local_files below to pick up rather than silently dropped (#34517).
