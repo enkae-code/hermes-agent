@@ -29,6 +29,10 @@ def _clean_env(monkeypatch):
     ):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
+    monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", set())
+    yield
+    if relay._policy_retry is not None:
+        relay._policy_retry.cancel()  # unconfirmed declarations schedule a background retry
 
 
 # --------------------------------------------------------------------------
@@ -181,8 +185,51 @@ def test_relay_refuses_delivery_until_a_stale_bot_admission_is_overwritten(monke
                            delivered_via_upstream_relay=True)
     runner = object.__new__(GatewayRunner)
     assert runner._principal_authorized(source, allow_adapter_delegation=True) is (post == "ok")
-    # Next boot, connector unreachable: one confirmation is durable (fail-soft), none stays refused.
-    monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", set())
+    # Next boot (e.g. after a rollback to a build that sent allowOtherBots:true, or a re-pointed connector), the
+    # connector is unreachable: an earlier acknowledgement proves nothing about the current row, so it is refused.
     monkeypatch.setattr(relay, "_post_policy", lambda **_kw: 503)
     relay.send_relay_policy()
-    assert runner._principal_authorized(source, allow_adapter_delegation=True) is (post == "ok")
+    assert runner._principal_authorized(source, allow_adapter_delegation=True) is False
+    # The background retry reopens delivery once the connector acknowledges, without a restart.
+    retry = relay._policy_retry
+    assert retry is not None and retry.is_alive()
+    monkeypatch.setattr(relay, "_post_policy", lambda **_kw: 200)
+    retry.function(*retry.args)
+    assert runner._principal_authorized(source, allow_adapter_delegation=True) is True
+    assert relay._policy_retry.finished.is_set()  # nothing left to confirm: retries stop
+
+
+def test_generic_relay_identity_is_never_armed(monkeypatch):
+    # No GATEWAY_RELAY_PLATFORMS: the generic "relay" identity declares no policy (so no earlier boot can have
+    # sent allowOtherBots:true for it) and can never be acknowledged, so it must not be refused forever.
+    _arm(monkeypatch)
+    monkeypatch.delenv("GATEWAY_RELAY_PLATFORMS", raising=False)
+    monkeypatch.setattr(relay, "_post_policy", lambda **_kw: 200)
+    relay.send_relay_policy()
+    assert relay.relay_bot_deny_unconfirmed("relay") is False
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_a_redirected_policy_post_is_not_an_acknowledgement(code):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _H(BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def _reply(self):
+            self.send_response(code if self.path == "/relay/policy" else 200)
+            self.send_header("Location", "/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = _reply
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/relay/policy"
+        assert relay._post_policy(policy_url=url, token="t", policy={"platform": "discord"}) == code
+    finally:
+        srv.shutdown()

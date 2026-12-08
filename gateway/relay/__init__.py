@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -302,7 +303,7 @@ def _provision_url(relay_dial_url: str) -> str:
     return _connector_url(relay_dial_url, "/relay/provision")
 
 
-def _json_post(url: str, token: str, body: dict, timeout: float):
+def _json_post(url: str, token: str, body: dict, timeout: float, opener=None):
     """Bearer-authenticated JSON POST; returns the open response (caller reads it)."""
     req = urllib.request.Request(
         url,
@@ -314,7 +315,7 @@ def _json_post(url: str, token: str, body: dict, timeout: float):
             "Accept": "application/json",
         },
     )
-    return urllib.request.urlopen(req, timeout=timeout)
+    return (opener.open if opener is not None else urllib.request.urlopen)(req, timeout=timeout)
 
 
 def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
@@ -754,7 +755,7 @@ def _post_policy(*, policy_url: str, token: str, policy: dict, timeout: float = 
     ``{tenant, instanceId}`` from its stored secret record, never the body. Raises
     RuntimeError on transport failure."""
     try:
-        with _json_post(policy_url, token, policy, timeout) as resp:
+        with _json_post(policy_url, token, policy, timeout, opener=urllib.request.build_opener(_NoRedirect)) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
@@ -762,46 +763,51 @@ def _post_policy(*, policy_url: str, token: str, policy: dict, timeout: float = 
         raise RuntimeError(f"could not reach connector: {exc.reason}") from exc
 
 
-# Platforms whose connector row may still admit bots (a pre-pin boot sent allowOtherBots:true, even if
-# {PLATFORM}_ALLOW_BOTS was removed since) because no allowOtherBots:false declaration from this home has ever
-# been confirmed (HTTP 200). Relay deliveries for them are refused in authz rather than admitted as humans: the
-# envelope carries no actor type. One confirmation is durable (no later boot can send true), so afterwards a failed
-# POST stays fail-soft as §7.3 documents.
+# Platforms whose connector row may still admit bots (a pre-pin build sent allowOtherBots:true for
+# {PLATFORM}_ALLOW_BOTS, and a rollback or a re-pointed connector can bring such a row back) until THIS process has a
+# direct HTTP 200 for its allowOtherBots:false declaration to the current connector. Relay deliveries for them are
+# refused in authz rather than admitted as humans: the envelope carries no actor type. Unconfirmed declarations are
+# retried in the background, so a transient connector error delays relay delivery instead of dropping it for good.
 _BOT_DENY_UNCONFIRMED: set[str] = set()
+_POLICY_RETRY_DELAYS_S = (5, 15, 60, 300)  # then every 300s until every platform is confirmed
+_policy_retry: Optional[threading.Timer] = None
 
 
-def _confirmed_file():
-    from hermes_constants import get_hermes_home
-
-    return get_hermes_home() / "relay_policy_confirmed.json"
-
-
-def _confirmed_platforms() -> set[str]:
-    try:
-        return set(json.loads(_confirmed_file().read_text(encoding="utf-8-sig")))
-    except (OSError, ValueError, TypeError):
-        return set()  # unreadable or absent: unconfirmed, so fail closed
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None  # a redirected policy POST is not the policy endpoint acknowledging it
 
 
 def relay_bot_deny_unconfirmed(platform: str) -> bool:
     return platform in _BOT_DENY_UNCONFIRMED
 
 
-def send_relay_policy() -> bool:
+def send_relay_policy(_attempt: int = 0) -> bool:
     """Declare this gateway's relevance policy to the connector, per fronted platform,
     at boot AFTER the per-gateway secret is resolved. The connector enforces it on
     delivery, so the SAME mention-gating / free-response / allow-bots behavior the
     agent applies directly also governs relay delivery, and excluded traffic never
     wakes a scaled-to-zero agent. Re-declared every boot (idempotent full replace); a
     platform with nothing configured still declares the default (stale-row overwrite); one failed POST doesn't block the
-    others. NEVER raises / blocks boot: relevance is an optimization layered on the
-    authorization gate, so a failure just leaves the connector's prior policy.
+    others. NEVER raises / blocks boot. Until a platform's declaration is acknowledged, relayed deliveries for it are
+    refused (``_BOT_DENY_UNCONFIRMED``) and the declaration is retried in the background.
     Returns True iff the connector accepted at least one policy (HTTP 200)."""
+    global _policy_retry
     dial_url = relay_url()
     if not dial_url:
         return False
-    confirmed = _confirmed_platforms()
-    _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities() if p not in confirmed)
+    declarable = [p for p, _ in relay_platform_identities() if relay_relevance_policy(p) is not None]
+    if _attempt == 0:  # every boot: a past acknowledgement says nothing about the current connector's row
+        _BOT_DENY_UNCONFIRMED.update(declarable)
+    pending = [p for p in declarable if p in _BOT_DENY_UNCONFIRMED]
+    if not pending:
+        return False
+    delay = _POLICY_RETRY_DELAYS_S[min(_attempt, len(_POLICY_RETRY_DELAYS_S) - 1)]
+    if _policy_retry is not None:
+        _policy_retry.cancel()
+    _policy_retry = threading.Timer(delay, contextvars.copy_context().run, (send_relay_policy, _attempt + 1))
+    _policy_retry.daemon = True
+    _policy_retry.start()  # cancelled below once every pending platform is acknowledged
 
     gateway_id, secret = relay_connection_auth()
     if not gateway_id or not secret:
@@ -818,10 +824,8 @@ def send_relay_policy() -> bool:
 
     policy_url = _connector_url(dial_url, "/relay/policy")
     any_declared = False
-    for platform, _bot_id in relay_platform_identities():
+    for platform in pending:
         policy = relay_relevance_policy(platform)
-        if policy is None:
-            continue
         try:
             status = _post_policy(policy_url=policy_url, token=token, policy=policy)
         except Exception as exc:
@@ -832,10 +836,6 @@ def send_relay_policy() -> bool:
         if status == 200:
             any_declared = True
             _BOT_DENY_UNCONFIRMED.discard(platform)
-            if platform not in confirmed:
-                confirmed.add(platform)
-                with contextlib.suppress(OSError):  # unrecorded: the next boot just re-confirms
-                    _confirmed_file().write_text(json.dumps(sorted(confirmed)), encoding="utf-8")
             logger.info(
                 "relay policy declared (platform=%s require_address=%s free_scopes=%d allow_bots=%s)",
                 policy.get("platform"),
@@ -849,6 +849,8 @@ def send_relay_policy() -> bool:
                 platform,
                 status,
             )
+    if not _BOT_DENY_UNCONFIRMED.intersection(pending):
+        _policy_retry.cancel()
     return any_declared
 
 

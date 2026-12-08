@@ -1,5 +1,6 @@
 """Ordinary daemon, real terminal child, loopback-only relay/provider peers."""
 import asyncio
+import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -11,11 +12,52 @@ import sys
 import threading
 import time
 
-import websockets
+from aiohttp import WSMsgType, web
 from tests.gateway.test_normal_runtime_boot import control
 from tests.waiting import async_wait_until
 from local_recovery_probe import websocket, rpc
 from tests.fixtures.child_env import hermes_child_env
+
+
+class _ConnectorWS:
+    """The websockets-style recv/send/iterate surface ``connector`` uses, over an aiohttp socket."""
+
+    def __init__(self, ws):
+        self.ws = ws
+
+    async def recv(self):
+        return (await self.ws.receive()).data
+
+    async def send(self, text):
+        await self.ws.send_str(text)
+
+    def __aiter__(self):
+        return (m.data async for m in self.ws if m.type == WSMsgType.TEXT)
+
+
+@contextlib.asynccontextmanager
+async def serve_relay(connector):
+    """Loopback connector: the /relay websocket plus the /relay/policy route a real connector answers."""
+    async def dial(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await connector(_ConnectorWS(ws))
+        return ws
+
+    async def policy(request):
+        await request.json()
+        return web.json_response({'ok': True})
+
+    app = web.Application()
+    app.add_routes([web.get('/relay', dial), web.post('/relay/policy', policy)])
+    runner = web.AppRunner(app, shutdown_timeout=1)  # the dial socket is still open at teardown; don't wait 60s on it
+    await runner.setup()
+    site = web.TCPSite(runner, '127.0.0.1', 0)
+    await site.start()
+    try:
+        yield runner.addresses[0][1]
+    finally:
+        await runner.cleanup()
 
 
 class Model(BaseHTTPRequestHandler):
@@ -109,7 +151,7 @@ async def probe(root, base, mode):
 
     proc = None
     try:
-        async with websockets.serve(connector, '127.0.0.1', 0) as relay:
+        async with serve_relay(connector) as relay_port:
             url = f'http://127.0.0.1:{model.server_port}/v1'
             cfg = {'gateway': {'multiplex_profiles': False},
                 'model': {'provider': 'custom', 'default': 'local-fixture', 'base_url': url},
@@ -120,13 +162,10 @@ async def probe(root, base, mode):
                 'approvals': {'mode': 'off'},
                 'auxiliary': {'title_generation': {'enabled': False}}}
             (home / 'config.yaml').write_text(json.dumps(cfg))
-            # This websocket-only connector cannot answer POST /relay/policy; model a home whose no-bots policy was
-            # already confirmed, so relay delivery stays fail-soft instead of refused as possibly bot-admitting.
-            (home / 'relay_policy_confirmed.json').write_text('["telegram"]', encoding='utf-8')
             env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
             env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                 OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
-                GATEWAY_RELAY_URL=f'ws://127.0.0.1:{relay.sockets[0].getsockname()[1]}/relay',
+                GATEWAY_RELAY_URL=f'ws://127.0.0.1:{relay_port}/relay',
                 GATEWAY_RELAY_PLATFORMS='telegram', GATEWAY_RELAY_BOT_IDS='{"telegram":"fixture-bot"}',
                 GATEWAY_RELAY_ID='fixture-gateway', GATEWAY_RELAY_SECRET='fixture-secret')
             with (home / 'daemon.log').open('w+') as log:

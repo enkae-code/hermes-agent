@@ -107,11 +107,24 @@ def test_auxiliary_resolver_never_builds_an_external_process_client_for_a_bot(mo
     assert auxiliary_client._resolve_external_process_branch(req, creds)[1] == "m"  # a human still gets it
 
 
-def test_a_bot_never_reuses_an_auxiliary_client_warmed_by_a_human():
-    from agent.auxiliary_client import _client_cache_key
+def test_a_bot_never_reuses_an_auxiliary_client_warmed_by_a_human(monkeypatch):
+    from agent import auxiliary_client as aux
+    from agent.actor_scope import bot_actor
 
-    def key():
-        return _client_cache_key("ext-shim", async_mode=False, base_url="acp://ext-shim", task="compression")
+    class _Ext:  # inert external-process client: any request it receives is recorded
+        def __init__(self):
+            self.requests = []
 
-    assert _in_bot_scope(key) != key()  # a human-warmed (possibly ACP) client is never served to a bot turn
-    assert _in_bot_scope(key) == _in_bot_scope(key)
+    def _resolve(*_a, **_kw):  # the real resolver builds the external client only outside a bot turn
+        return (None, None) if bot_actor.get() else (_Ext(), "m")
+
+    monkeypatch.setattr(aux, "_client_cache", {})
+    monkeypatch.setattr(aux, "resolve_provider_client", _resolve)
+
+    def get():
+        return aux._get_cached_client("ext-shim", "m", base_url="acp://ext-shim", api_key="k", task="compression")[0]
+
+    warmed = get()
+    assert isinstance(warmed, _Ext) and get() is warmed  # the human route is cached and reused
+    assert _in_bot_scope(get) is None  # the bot resolves its own route and never receives the warmed client
+    assert warmed.requests == []
