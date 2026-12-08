@@ -157,25 +157,24 @@ def test_bot_agent_never_selects_a_plugin_context_engine(monkeypatch):
     from types import SimpleNamespace
     from agent import agent_init
 
-    class Sentinel(Exception):
+    class Selected(Exception):
         pass
 
-    calls = []
+    class BuiltIn(Exception):
+        pass
 
     def select(cfg):
-        calls.append(cfg)
-        return None
+        raise Selected
 
-    def stop_compressor(**kwargs):
-        raise Sentinel
+    class BotAgent:  # the built-in path reads the agent's model settings; stop there
+        bot_turn = True
+
+        def __getattr__(self, name):
+            raise BuiltIn(name)
 
     monkeypatch.setattr(agent_init, "_select_context_engine", select)
-    monkeypatch.setattr(agent_init, "ContextCompressor", stop_compressor)
-    bot = SimpleNamespace(bot_turn=True)
-    with pytest.raises(Sentinel):
-        agent_init._build_context_engine(bot, {"context": {"engine": "x"}}, None, None, 0, None)
-    assert calls == []
-    human = SimpleNamespace(bot_turn=False)
-    with pytest.raises(Sentinel):
-        agent_init._build_context_engine(human, {"context": {"engine": "x"}}, None, None, 0, None)
-    assert len(calls) == 1
+    cfg = {"context": {"engine": "x"}}
+    with pytest.raises(BuiltIn):  # a bot goes straight to the built-in compressor, never selection
+        agent_init._build_context_engine(BotAgent(), cfg, None, None, 0, None)
+    with pytest.raises(Selected):  # a human still consults the configured plugin engine
+        agent_init._build_context_engine(SimpleNamespace(bot_turn=False), cfg, None, None, 0, None)

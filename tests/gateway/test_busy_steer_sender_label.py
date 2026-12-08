@@ -33,8 +33,7 @@ async def _inject(route, source, tmp_path, monkeypatch):
     event = MessageEvent(text="/steer check the logs" if route == "explicit" else "check the logs",
                          source=source, message_id="m2")
     receiver = _Receiver()
-    pending = {}
-    runner._delivery_adapter_for = lambda _source: type("Adapter", (), {"_pending_messages": pending})()
+    outcome = None
     runner._session_state("key").turn.agent = receiver
     if route == "explicit":
         await runner._busy_steer_command(event, "key", source)
@@ -43,9 +42,9 @@ async def _inject(route, source, tmp_path, monkeypatch):
     elif route == "priority_redirect":
         await runner._hm_busy_interrupt(event, source, receiver, "key")
     else:
-        await runner._resolve_busy_steer_or_redirect(
+        outcome = await runner._resolve_busy_steer_or_redirect(
             event, "key", "interrupt" if route == "redirect" else "steer", receiver)
-    return receiver.payload, pending
+    return receiver.payload, outcome
 
 
 @pytest.mark.asyncio
@@ -53,9 +52,10 @@ async def _inject(route, source, tmp_path, monkeypatch):
 async def test_bot_message_is_not_steered_or_redirected(route, tmp_path, monkeypatch):
     bot = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
                         user_name="Ticket Bot", is_bot=True)
-    payload, pending = await _inject(route, bot, tmp_path, monkeypatch)
+    payload, outcome = await _inject(route, bot, tmp_path, monkeypatch)
     assert payload is None
-    assert pending["key"].source.is_bot is True
+    if route in ("normal", "redirect"):  # the caller then queues it as the bot's own turn
+        assert outcome.effective_mode == "queue" and not (outcome.steered or outcome.redirected)
 
 
 @pytest.mark.asyncio
@@ -66,9 +66,9 @@ async def test_bot_busy_mode_queues_instead_of_steering_or_redirecting(mode, tmp
     runner = GatewayRunner(config=GatewayConfig(group_sessions_per_user=False))
     runner._busy_input_mode = mode
     assert runner._effective_busy_input_mode(bot) == "queue"
-    payload, pending = await _inject("redirect" if mode == "interrupt" else "normal", bot, tmp_path, monkeypatch)
+    payload, outcome = await _inject("redirect" if mode == "interrupt" else "normal", bot, tmp_path, monkeypatch)
     assert payload is None
-    assert pending["key"].source.is_bot is True
+    assert outcome.effective_mode == "queue" and not (outcome.steered or outcome.redirected)
 
 
 @pytest.mark.asyncio

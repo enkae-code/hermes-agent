@@ -62,9 +62,9 @@ def _agent(provider_url, store, **kwargs):
 
     return AIAgent(
         api_key="test-key", base_url=provider_url, provider="openai-compat", model="test-model",
-        max_iterations=4, enabled_toolsets=[], quiet_mode=True, skip_context_files=True,
+        max_iterations=4, quiet_mode=True, skip_context_files=True,
         skip_memory=True, save_trajectories=False, platform="cli", session_db=store, persistence=store,
-        session_id="s-block", **kwargs,
+        session_id="s-block", **{"enabled_toolsets": [], **kwargs},
     )
 
 
