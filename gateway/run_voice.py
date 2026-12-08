@@ -357,6 +357,9 @@ class GatewayVoiceMixin:
         if channel is not None and callable(labels := getattr(adapter, "_guild_channel_labels", None)):
             if isinstance(current := labels(channel), tuple):
                 source.chat_name, source.chat_topic = current
+        # The speaker's own class, never the /voice join invoker's: a bot member's turn takes every
+        # bot-turn rule (ALLOW_BOTS auth, its own ":~bot" route, the media and tool vetoes).
+        source.is_bot = getattr(member, "bot", False) is True
         # Serialization drops transport provenance; auth must still follow the receiving bot.
         source._transport_adapter_ref = weakref.ref(adapter)
         return source

@@ -652,3 +652,52 @@ async def test_a_bot_voice_clip_never_reaches_stt_for_a_spoken_wake_word(tmp_pat
 
 async def _noop_scope(_adapter, _source):
     yield
+
+
+@pytest.mark.asyncio
+async def test_a_discord_voice_bot_speaker_never_reaches_stt_nor_dispatches():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from gateway.config import PlatformConfig
+    from plugins.platforms.discord.adapter import DiscordAdapter
+
+    human, bot = 42, 43
+
+    class _Batch:  # one silence poll: a human and a bot member both finished speaking
+        _running = True
+
+        def check_silence(self):
+            self._running = False
+            return [(human, b"\x00" * 9600), (bot, b"\x00" * 9600)]
+
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._voice_text_channels = {1: 700}
+    adapter._voice_receivers[1] = _Batch()
+    adapter._voice_input_callback = callback = AsyncMock()
+    adapter._is_allowed_user = MagicMock(return_value=True)  # e.g. a role the bot member also holds
+    adapter._reset_voice_timeout = MagicMock()
+    guild = SimpleNamespace(get_member=lambda uid: SimpleNamespace(bot=uid == bot))
+    adapter._client = SimpleNamespace(get_guild=lambda _gid: guild)
+    stt = MagicMock(return_value={"success": True, "transcript": "play the next song"})
+
+    with patch("plugins.platforms.discord.adapter.VoiceReceiver.pcm_to_wav"), \
+         patch("speech.transcription.transcriber.transcribe_audio", stt):
+        await adapter._voice_listen_loop(1)
+
+    assert stt.call_count == 1 and [c.kwargs["user_id"] for c in callback.await_args_list] == [human]
+
+
+@pytest.mark.parametrize("speaker_is_bot", [True, False])
+def test_a_discord_voice_turn_carries_the_speakers_own_actor_class(speaker_is_bot):
+    from types import SimpleNamespace
+    from gateway.run import GatewayRunner
+
+    member = SimpleNamespace(bot=speaker_is_bot, display_name="speaker")
+    client = SimpleNamespace(get_guild=lambda _gid: SimpleNamespace(get_member=lambda _uid: member),
+                             get_channel=lambda _cid: None)
+    joined_by_human = SessionSource(platform=Platform.DISCORD, chat_id="700", chat_type="group", user_id="1")
+    adapter = type("_Adapter", (), {"_client": client, "_voice_sources": {5: joined_by_human.to_dict()}})()
+
+    source = GatewayRunner._voice_input_source(adapter, 5, 43, "700")
+
+    assert source.is_bot is speaker_is_bot and source.user_id == "43"

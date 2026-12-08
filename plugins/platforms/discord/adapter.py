@@ -3794,6 +3794,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue
+                    # A bot member's speech (a music or TTS bot) never reaches STT nor becomes a turn.
+                    # ponytail: get_member is cache-only; a missed bot is still marked is_bot by _voice_input_source.
+                    if getattr(_vc_guild.get_member(int(user_id)) if _vc_guild is not None else None, "bot", False) is True:
+                        continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
                     await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
