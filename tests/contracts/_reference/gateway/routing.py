@@ -387,6 +387,7 @@ class InMemoryRoutingRepository:
             for row in self._sessions().values()
             if _ascii_lower(_blank(row["source"])) == _ascii_lower(platform)
             and row["session_key"] is not None
+            and not row["session_key"].endswith(":~bot")
             and row["chat_id"] == str(chat_id)
             and row["ended_at"] is None
             and (thread_id is None or _blank(row["thread_id"]) == str(thread_id))

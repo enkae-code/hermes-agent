@@ -1,4 +1,5 @@
 import asyncio
+import json
 """A bot actor never shares a human's session and a bot turn cannot make the gateway send host files."""
 
 import pytest
@@ -447,3 +448,38 @@ def test_a_human_peer_fallback_never_adopts_or_is_masked_by_a_bot_session(tmp_pa
     assert store.get_or_create_session(human).session_id == "sid_human"
     if not bot_reset:
         assert store.get_or_create_session(bot).session_id == "sid_bot"  # exact bot key still recovers
+
+
+@pytest.mark.parametrize("user_id", [None, "7"])
+def test_a_delivery_mirror_lands_in_the_human_conversation_never_a_bot_one(tmp_path, monkeypatch, user_id):
+    from unittest.mock import patch
+    import gateway.mirror as mirror_mod
+    from tests.fixtures.storage_seed import seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    db = storage_handle(tmp_path / "home")
+    chat = dict(chat_id="!r:x", chat_type="group")
+    # A shared human room conversation, then a newer bot lane from the same sender (Matrix classifies per message).
+    seed_session(db, "sid_human", "matrix", user_id="7", session_key="agent:main:matrix:group:!r:x", **chat)
+    seed_session(db, "sid_bot", "matrix", user_id="7", session_key="agent:main:matrix:group:!r:x:7:~bot", **chat)
+    index = tmp_path / "sessions.json"  # the pre-migration fallback takes the same fence
+    index.write_text(json.dumps({"agent:main:matrix:group:!r:x:7:~bot": {
+        "session_id": "sid_bot", "updated_at": "9", "origin": {"platform": "matrix", "chat_id": "!r:x", "user_id": "7"}}}))
+
+    with patch.object(mirror_mod, "_SESSIONS_INDEX", index):
+        assert mirror_mod._find_session_id("matrix", "!r:x", thread_id="", user_id=user_id) == "sid_human"
+    assert mirror_mod._find_in_sessions_index(json.loads(index.read_text()), "matrix", "!r:x", "", user_id) is None
+
+
+@pytest.mark.parametrize("is_bot", [True, False])
+def test_a_bot_turn_never_follows_or_writes_a_telegram_topic_binding(monkeypatch, is_bot):
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr(runner, "_is_telegram_dm", lambda source: True, raising=False)
+    monkeypatch.setattr(runner, "_telegram_topic_mode_enabled", lambda source: True, raising=False)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", thread_id="9", user_id="42", is_bot=is_bot)
+
+    # Every binding read (turn setup heal) and write (/new, /resume, rename) gates on this predicate.
+    assert runner._is_telegram_topic_lane(source) is (not is_bot)

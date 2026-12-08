@@ -506,9 +506,10 @@ class SQLiteRoutingRepository:
             SELECT id, user_id, started_at FROM sessions
             WHERE LOWER(source) = LOWER(?)
               AND session_key IS NOT NULL
+              AND session_key NOT LIKE '%:~bot'
               AND chat_id = ?
               AND ended_at IS NULL
-        """
+        """  # a delivery mirror resolves a human conversation, never a bot's (gateway.session.build_session_key)
         params: list = [platform, str(chat_id)]
         if thread_id is not None:
             query += " AND COALESCE(thread_id, '') = ?"

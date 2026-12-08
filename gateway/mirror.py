@@ -122,7 +122,9 @@ def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: 
                 and str(origin.get("thread_id") or "") == thread_id)
 
     # Keys starting with "_" (e.g. the gateway's "_README") are metadata sentinels.
-    candidates = [e for k, e in data.items() if not str(k).startswith("_") and isinstance(e, dict) and _matches(e)]
+    # A bot route (key ends ":~bot") is never a mirror target: the mirror belongs to the human conversation.
+    candidates = [e for k, e in data.items() if not str(k).startswith("_") and not str(k).endswith(":~bot")
+                  and isinstance(e, dict) and _matches(e)]
     if not candidates:
         return None
     if user_id:
