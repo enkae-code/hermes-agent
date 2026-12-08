@@ -754,9 +754,11 @@ policy to the authenticated instance. The gateway is the **source of truth** and
 re-declares **every boot** (a full replace, mirroring the `routeKeys` upsert at
 provision — self-healing). An all-default policy is still sent, so a
 stale row from an earlier boot (e.g. one that admitted bots) is always overwritten. Until this process has a direct
-`200` (redirects are not followed) for a platform, relayed deliveries on that platform are refused, since a stale
-row (from an earlier build, a rollback, or another connector) could still admit bots that would decode as humans;
-the declaration is retried in the background (5s, 15s, 60s, then every 5 min). The POST never blocks boot: a failure
+`200` (redirects are not followed) from the connector and instance its socket was registered with, relayed deliveries
+on that platform are held unadmitted and unacknowledged (a restart redelivers buffered ones), since a stale row (from an
+earlier build, a rollback, or another connector) could still admit bots that would decode as humans; the declaration is
+retried in the background against that same connector (5s, 15s, 60s, then every 5 min), and held deliveries are
+admitted once it is acknowledged. With an explicit platform list, deliveries for a platform outside it are refused. The POST never blocks boot: a failure
 logs and boot proceeds — relevance is an optimization
 layered on the authorization gate (§7.1), never a boot dependency. There is **no
 new gateway inbound surface** and **no new credential** — it reuses the

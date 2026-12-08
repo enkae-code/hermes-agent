@@ -789,12 +789,17 @@ def relay_bot_deny_unconfirmed(platform: str) -> bool:
 _policy_lock = threading.Lock()
 
 
-def send_relay_policy(_attempt: int = 0) -> bool:
+def relay_policy_pending(platform: str) -> bool:
+    """True while ``platform``'s no-bots declaration awaits the connector's acknowledgement (a transient state)."""
+    return platform in _BOT_DENY_UNCONFIRMED
+
+
+def send_relay_policy(_attempt: int = 0, _bound: Optional[tuple] = None) -> bool:
     with _policy_lock:  # the boot call, retry_self_provision and the retry timer must not interleave
-        return _declare_relay_policy(_attempt)
+        return _declare_relay_policy(_attempt, _bound)
 
 
-def _declare_relay_policy(_attempt: int = 0) -> bool:
+def _declare_relay_policy(_attempt: int = 0, _bound: Optional[tuple] = None) -> bool:
     """Declare this gateway's relevance policy to the connector, per fronted platform,
     at boot AFTER the per-gateway secret is resolved. The connector enforces it on
     delivery, so the SAME mention-gating / free-response / allow-bots behavior the
@@ -805,7 +810,9 @@ def _declare_relay_policy(_attempt: int = 0) -> bool:
     refused (``_BOT_DENY_UNCONFIRMED``) and the declaration is retried in the background.
     Returns True iff the connector accepted at least one policy (HTTP 200)."""
     global _policy_retry
-    dial_url = relay_url()
+    # Retries stay bound to the connector and instance this boot registered the socket with: a 200 from a connector
+    # the config was re-pointed to says nothing about the row the live socket is still delivering under.
+    dial_url, gateway_id, secret = _bound or (relay_url(), *relay_connection_auth())
     if not dial_url:
         return False
     declarable = [p for p, _ in relay_platform_identities() if relay_relevance_policy(p) is not None]
@@ -817,11 +824,10 @@ def _declare_relay_policy(_attempt: int = 0) -> bool:
     delay = _POLICY_RETRY_DELAYS_S[min(_attempt, len(_POLICY_RETRY_DELAYS_S) - 1)]
     if _policy_retry is not None:
         _policy_retry.cancel()
-    _policy_retry = threading.Timer(delay, contextvars.copy_context().run, (send_relay_policy, _attempt + 1))
+    _policy_retry = threading.Timer(delay, contextvars.copy_context().run, (send_relay_policy, _attempt + 1, (dial_url, gateway_id, secret)))
     _policy_retry.daemon = True
     _policy_retry.start()  # cancelled below once every pending platform is acknowledged
 
-    gateway_id, secret = relay_connection_auth()
     if not gateway_id or not secret:
         # Can't authenticate the POST (and there's no instance to attach a policy to).
         return False

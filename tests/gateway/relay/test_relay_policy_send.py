@@ -246,11 +246,62 @@ def test_overlapping_declarations_never_cancel_a_retry_another_platform_still_ne
     assert entered.wait(5)
     boot = threading.Thread(target=relay.send_relay_policy)
     boot.start()
+    boot.join(2)  # fixed code: blocked on the lock behind the retry; unfixed: it ran ahead and finished
     release.set()
     retry.join(5)
     boot.join(5)
     assert relay.relay_bot_deny_unconfirmed("telegram") is True  # the later declaration re-armed it and failed
     assert relay._policy_retry.is_alive()  # so a retry must still be scheduled
+
+
+def test_retries_stay_bound_to_the_connector_and_instance_the_socket_was_registered_with(monkeypatch):
+    # Re-pointing the config while a retry is pending must not let a different connector's 200 reopen delivery
+    # that the original socket still receives under its (possibly stale) row.
+    _arm(monkeypatch, url="wss://connector-a.example/relay")
+    seen = []
+
+    def _post(*, policy_url, token, **_kw):
+        seen.append((policy_url, token))
+        return 503 if len(seen) == 1 else 200
+
+    monkeypatch.setattr(relay, "_post_policy", _post)
+    monkeypatch.setattr("gateway.relay.auth.make_upgrade_token", lambda gid, secret: f"{gid}:{secret[:2]}")
+    relay.send_relay_policy()
+    assert relay.relay_bot_deny_unconfirmed("discord") is True
+    monkeypatch.setenv("GATEWAY_RELAY_URL", "wss://connector-b.example/relay")
+    monkeypatch.setenv("GATEWAY_RELAY_ID", "gw-other")
+    relay._policy_retry.function(*relay._policy_retry.args)
+    assert [url for url, _ in seen] == ["https://connector-a.example/relay/policy"] * 2
+    assert {token for _, token in seen} == {"gw-x:ss"}
+    assert relay.relay_bot_deny_unconfirmed("discord") is False
+
+
+def test_a_relayed_message_is_held_unacknowledged_until_the_policy_is_confirmed_then_admitted_once(monkeypatch):
+    # A refusal while the declaration is pending would be ACKed and a buffered human message never replayed.
+    import asyncio
+    from types import SimpleNamespace
+
+    from gateway.relay import inbound_admission
+
+    admitted = []
+
+    async def _admit_producer(_adapter, event):
+        admitted.append(event.message_id)
+        return object()
+
+    monkeypatch.setattr("gateway.platforms.webhook_ingress.admit_producer", _admit_producer)
+    monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", {"discord"})
+    event = SimpleNamespace(message_id="m1", source=SimpleNamespace(platform=SimpleNamespace(value="discord"), chat_id="c"))
+
+    async def _run():
+        task = asyncio.create_task(inbound_admission._admit(SimpleNamespace(), SimpleNamespace(), event))
+        await asyncio.sleep(1.5)  # health: allow HX013 -- the hold across at least one poll is the behaviour under test
+        assert admitted == [] and not task.done()  # held: no admission, and no ACK (the task has not returned)
+        relay._BOT_DENY_UNCONFIRMED.discard("discord")
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(_run())
+    assert admitted == ["m1"]
 
 
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])

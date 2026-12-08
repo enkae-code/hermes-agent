@@ -39,7 +39,12 @@ async def _admit(adapter, runner, event):
     # profile on this instance (a live frame is never redelivered anyway).
     from gateway.parked_route_refusal import ParkedProfileRefusal, refuse_parked_route
     from gateway.platforms.webhook_ingress import admit_producer
+    from gateway.relay import relay_policy_pending
     from gateway.relay.adapter import _PERMANENT_REFUSALS
+    # Held, not refused, until the no-bots declaration is acknowledged: a refusal would be ACKed and a buffered human
+    # message never replayed. Unacknowledged until then, so a restart redelivers it; this chat's later frames queue behind.
+    while relay_policy_pending(event.source.platform.value):
+        await asyncio.sleep(1)  # ponytail: 1s poll of a set the retry timer thread clears; an Event if latency matters
     try:
         receipt = await admit_producer(adapter, event)
     except ParkedProfileRefusal as exc:
