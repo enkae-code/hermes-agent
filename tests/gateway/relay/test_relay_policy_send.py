@@ -11,6 +11,7 @@ mapping, the auth/skip logic, and the fail-soft boot behaviour.
 from __future__ import annotations
 
 import pytest
+from types import SimpleNamespace
 
 from gateway import relay
 
@@ -30,6 +31,7 @@ def _clean_env(monkeypatch):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
     monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", set())
+    monkeypatch.setattr(relay, "_live_binding", None)
     yield
     if relay._policy_retry is not None:
         relay._policy_retry.cancel()  # unconfirmed declarations schedule a background retry
@@ -254,10 +256,15 @@ def test_overlapping_declarations_never_cancel_a_retry_another_platform_still_ne
     assert relay._policy_retry.is_alive()  # so a retry must still be scheduled
 
 
-def test_retries_stay_bound_to_the_connector_and_instance_the_socket_was_registered_with(monkeypatch):
-    # Re-pointing the config while a retry is pending must not let a different connector's 200 reopen delivery
-    # that the original socket still receives under its (possibly stale) row.
-    _arm(monkeypatch, url="wss://connector-a.example/relay")
+def _token(gid, secret):
+    return f"{gid}:{secret[:2]}"
+
+
+def test_declarations_follow_the_live_transport_binding_not_the_config(monkeypatch):
+    # Re-pointing the config (connector or instance) without rebuilding the transport must not let another
+    # connector's 200 reopen delivery the live socket still receives under its own (possibly stale) row.
+    _arm(monkeypatch, url="wss://connector-b.example/relay")
+    monkeypatch.setenv("GATEWAY_RELAY_ID", "gw-other")
     seen = []
 
     def _post(*, policy_url, token, **_kw):
@@ -265,43 +272,62 @@ def test_retries_stay_bound_to_the_connector_and_instance_the_socket_was_registe
         return 503 if len(seen) == 1 else 200
 
     monkeypatch.setattr(relay, "_post_policy", _post)
-    monkeypatch.setattr("gateway.relay.auth.make_upgrade_token", lambda gid, secret: f"{gid}:{secret[:2]}")
+    monkeypatch.setattr("gateway.relay.auth.make_upgrade_token", _token)
+    monkeypatch.setattr(relay, "_live_binding", ("wss://connector-a.example/relay", "gw-x", "s" * 48))
     relay.send_relay_policy()
     assert relay.relay_bot_deny_unconfirmed("discord") is True
-    monkeypatch.setenv("GATEWAY_RELAY_URL", "wss://connector-b.example/relay")
-    monkeypatch.setenv("GATEWAY_RELAY_ID", "gw-other")
     relay._policy_retry.function(*relay._policy_retry.args)
-    assert [url for url, _ in seen] == ["https://connector-a.example/relay/policy"] * 2
-    assert {token for _, token in seen} == {"gw-x:ss"}
+    assert seen == [("https://connector-a.example/relay/policy", "gw-x:ss")] * 2
     assert relay.relay_bot_deny_unconfirmed("discord") is False
 
 
-def test_a_relayed_message_is_held_unacknowledged_until_the_policy_is_confirmed_then_admitted_once(monkeypatch):
-    # A refusal while the declaration is pending would be ACKed and a buffered human message never replayed.
-    import asyncio
-    from types import SimpleNamespace
+def test_a_rebuilt_transport_rearms_and_an_acknowledgement_for_the_old_binding_is_ignored(monkeypatch):
+    import threading
 
-    from gateway.relay import inbound_admission
+    from tests.waiting import wait_until
 
-    admitted = []
+    _arm(monkeypatch, url="wss://connector-a.example/relay")
+    monkeypatch.setattr("gateway.relay.auth.make_upgrade_token", _token)
+    entered, release = threading.Event(), threading.Event()
+    urls = []
 
-    async def _admit_producer(_adapter, event):
-        admitted.append(event.message_id)
-        return object()
+    def _post(*, policy_url, **_kw):
+        urls.append(policy_url)
+        if len(urls) == 1:  # the declaration to connector-a is in flight while the transport is rebuilt
+            entered.set()
+            release.wait(5)
+        return 200
 
-    monkeypatch.setattr("gateway.platforms.webhook_ingress.admit_producer", _admit_producer)
-    monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", {"discord"})
-    event = SimpleNamespace(message_id="m1", source=SimpleNamespace(platform=SimpleNamespace(value="discord"), chat_id="c"))
+    monkeypatch.setattr(relay, "_post_policy", _post)
+    monkeypatch.setattr(relay, "_live_binding", ("wss://connector-a.example/relay", "gw-x", "s" * 48))
+    first = []
+    worker = threading.Thread(target=lambda: first.append(relay.send_relay_policy()))
+    worker.start()
+    assert entered.wait(5)
+    relay._bind_live_transport(("wss://connector-b.example/relay", "gw-x", "s" * 48))
+    assert relay.relay_bot_deny_unconfirmed("discord") is True  # re-armed at once
+    release.set()
+    worker.join(5)
+    assert first == [False]  # connector-a's late 200 was not counted
+    wait_until(lambda: len(urls) == 2 and not relay.relay_bot_deny_unconfirmed("discord"), timeout=5)
+    assert urls[-1] == "https://connector-b.example/relay/policy"  # the rebind declared to the new binding
 
-    async def _run():
-        task = asyncio.create_task(inbound_admission._admit(SimpleNamespace(), SimpleNamespace(), event))
-        await asyncio.sleep(1.5)  # health: allow HX013 -- the hold across at least one poll is the behaviour under test
-        assert admitted == [] and not task.done()  # held: no admission, and no ACK (the task has not returned)
-        relay._BOT_DENY_UNCONFIRMED.discard("discord")
-        await asyncio.wait_for(task, 5)
 
-    asyncio.run(_run())
-    assert admitted == ["m1"]
+def test_credentials_obtained_after_boot_declare_to_the_registered_connector(monkeypatch):
+    # Boot without credentials: the socket dials unauthenticated and the declaration can't be sent. Credentials
+    # supplied later (operator config or provisioning) must let the next retry declare, to the same connector.
+    _arm(monkeypatch, url="wss://connector-a.example/relay")
+    monkeypatch.setattr(relay, "_live_binding", ("wss://connector-a.example/relay", None, None))
+    seen = []
+    monkeypatch.setattr(relay, "_post_policy", lambda *, policy_url, token, **_kw: seen.append((policy_url, token)) or 200)
+    monkeypatch.setattr("gateway.relay.auth.make_upgrade_token", _token)
+    monkeypatch.delenv("GATEWAY_RELAY_ID")
+    relay.send_relay_policy()
+    assert seen == [] and relay.relay_bot_deny_unconfirmed("discord") is True
+    monkeypatch.setenv("GATEWAY_RELAY_ID", "gw-x")
+    relay._policy_retry.function(*relay._policy_retry.args)
+    assert seen == [("https://connector-a.example/relay/policy", "gw-x:ss")]
+    assert relay.relay_bot_deny_unconfirmed("discord") is False
 
 
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
