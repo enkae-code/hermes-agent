@@ -310,8 +310,8 @@ from plugins.platforms.telegram.telegram_split import _strip_mdv2, quotable_text
 
 # MarkdownV2 has no table syntax, so pipe tables become bullet groups via convert_table_to_bullets().
 from gateway.platforms.helpers import (
-    TABLE_SEPARATOR_RE as _TABLE_SEPARATOR_RE, caption_is_command, compile_mention_patterns, hand_off_split, hash_for_log,
-    prompt_id_counter, tag_safe_display_name)
+    TABLE_SEPARATOR_RE as _TABLE_SEPARATOR_RE, caption_is_command, compile_mention_patterns, configured_bot_user,
+    hand_off_split, hash_for_log, prompt_id_counter, tag_safe_display_name)
 
 # Internal safety bounds (not user knobs): no reconnect/teardown path may hang on a dead CLOSE-WAIT
 # socket PTB's polling task is blocked on in epoll.
@@ -700,7 +700,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         thread_id: Optional[str] = None, user_name: Optional[str] = None) -> bool:
         """Return whether a Telegram inline-button caller may perform gated actions."""
         normalized_user_id = str(user_id or "").strip()
-        if not normalized_user_id:
+        # An operator-designated bot (bot_users) operates no button or inline query: this also covers the
+        # taps that never reach gateway.approval_actor (Gmail triage scripts, the inline catalog).
+        if not normalized_user_id or configured_bot_user(getattr(self, "config", None), normalized_user_id):
             return False
         refresh_telegram_gates(self)
         normalized_chat_type = self._normalize_chat_type(chat_type, is_forum=thread_id is not None)

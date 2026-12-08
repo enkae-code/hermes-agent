@@ -803,3 +803,51 @@ def test_a_configured_bot_account_cannot_answer_an_approval_on_any_surface(monke
     assert (approval._gateway_queues.get("sk") == [entry]) is refused
     # Slash-confirm, clarify, picker and update prompts share the same decision.
     assert may_answer({"approvers": ["*"], "requester_id": "1"}, clicker, extra=extra) is not refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tapper,runs", [("777", False), ("12345", True)])
+async def test_a_telegram_gmail_triage_tap_from_a_configured_bot_runs_no_script(tmp_path, tapper, runs):
+    """Gmail-triage buttons never reach gateway.approval_actor: Telegram's callback gate is their only actor check."""
+    import os
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from gateway.config import PlatformConfig
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    script = tmp_path / "scripts" / "gmail-triage" / "archive.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n")
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={"bot_users": ["777"]}))
+    adapter._bot, adapter._app = AsyncMock(), MagicMock()
+    query = AsyncMock()
+    query.data = "gt:archive:msg-1"
+    query.message = MagicMock(chat_id=12345)
+    query.from_user = MagicMock(id=tapper, first_name="tapper")
+    proc = MagicMock(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+
+    with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
+         patch("hermes_constants.get_hermes_home", return_value=tmp_path), \
+         patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)) as spawn:
+        await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
+
+    assert spawn.called is runs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller,gets_catalog", [("777", False), ("12345", True)])
+async def test_a_telegram_inline_query_from_a_configured_bot_gets_no_catalog(caller, gets_catalog):
+    import os
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from gateway.config import PlatformConfig
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={"bot_users": ["777"]}))
+    adapter._bot, adapter._app = AsyncMock(), MagicMock()
+    inline_query = MagicMock(query="", offset="", from_user=MagicMock(id=caller, username="caller"), answer=AsyncMock())
+    row = {"id": "1", "title": "/help", "description": "help", "message_text": "/help"}
+
+    with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
+         patch("plugins.platforms.telegram.inline_picker.build_inline_results", return_value=([row], "")):
+        await adapter._handle_inline_query(MagicMock(inline_query=inline_query), MagicMock())
+
+    assert bool(inline_query.answer.await_args.args[0]) is gets_catalog
