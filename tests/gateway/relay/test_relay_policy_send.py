@@ -171,7 +171,9 @@ def test_relay_refuses_delivery_until_a_stale_bot_admission_is_overwritten(monke
 
     monkeypatch.setattr(relay, "_post_policy", _post)
     relay.send_relay_policy()
+    monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "true")  # local allow-all grants must not reopen it
+    monkeypatch.setenv("DISCORD_ALLOW_ALL_USERS", "true")
     source = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="group", user_id="u",
                            delivered_via_upstream_relay=True)
-    granted = object.__new__(GatewayRunner)._chat_scoped_grant(source, None, True, True)
-    assert granted is (post == "ok")
+    runner = object.__new__(GatewayRunner)
+    assert runner._principal_authorized(source, allow_adapter_delegation=True) is (post == "ok")

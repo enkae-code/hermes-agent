@@ -4262,7 +4262,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
             # the body for extract_local_files below to pick up rather than silently dropped (#34517).
-            text_content = _strip_media_directives(text_content).strip()
+            text_content = (text_content if bot else _strip_media_directives(text_content)).strip()  # bot: literal
             if images:
                 logger.info("[%s] extract_images found %d image(s) in response (%d chars)", self.name, len(images), len(response))
             local_files = []
@@ -4285,7 +4285,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # `if text_content` guard below then drops it silently. Recover on every platform (#33842 was
         # Discord-only); the guard avoids duplicating an attachment.
         if not (text_content or images or local_files or media_files):
-            _recovered = _strip_media_directives(response).strip()
+            _recovered = (response if bot else _strip_media_directives(response)).strip()
             if _recovered:
                 logger.warning("[%s] response_delivery_recovered: extract pipeline "
                                "reduced a non-empty response (%d chars) to empty with "

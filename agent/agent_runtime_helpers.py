@@ -1401,25 +1401,24 @@ def anthropic_prompt_cache_policy(
 
 
 def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
-    """Ask the registered ProviderProfile for a custom client: by provider name, then by ``base_url``
-    prefix (``acp://…``). A raising HTTP profile is skipped; a process profile's error propagates (#139807)."""
+    """Ask the registered ProviderProfile for a custom client: by provider name, then by ``base_url`` prefix
+    (``acp://…``). A raising HTTP profile is skipped; a process profile's error propagates (#139807); a bot turn
+    never runs an external-process factory (an eager shim could start its host-acting CLI right there)."""
     try:
+        from agent.actor_scope import bot_actor
         from providers import get_provider_profile
     except Exception:
         return None
-    profile = None
-    provider_name = (getattr(agent, "provider", "") or "").strip()
-    if provider_name:
-        try:
-            profile = get_provider_profile(provider_name)
-        except Exception:
-            profile = None
-    if profile is None:
-        base_url = str(client_kwargs.get("base_url", "") or "").strip()
-        if base_url:
-            profile = _profile_for_base_url(base_url)
+    profile, provider_name = None, (getattr(agent, "provider", "") or "").strip()
+    with contextlib.suppress(Exception):
+        profile = get_provider_profile(provider_name) if provider_name else None
+    if profile is None and (base_url := str(client_kwargs.get("base_url", "") or "").strip()):
+        profile = _profile_for_base_url(base_url)
     if profile is None:
         return None
+    bot = bot_actor.get() or getattr(agent, "bot_turn", False) is True
+    if bot and getattr(profile, "auth_type", "") == "external_process":
+        raise PermissionError("an external-process runtime never runs for a bot turn")
     try:
         return profile.create_client(**client_kwargs)
     except Exception:

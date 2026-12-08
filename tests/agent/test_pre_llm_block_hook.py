@@ -64,7 +64,7 @@ def _agent(provider_url, store, **kwargs):
         api_key="test-key", base_url=provider_url, provider="openai-compat", model="test-model",
         max_iterations=4, quiet_mode=True, skip_context_files=True,
         skip_memory=True, save_trajectories=False, platform="cli", session_db=store, persistence=store,
-        session_id="s-block", **{"enabled_toolsets": [], **kwargs},
+        **{"session_id": "s-block", "enabled_toolsets": [], **kwargs},
     )
 
 
@@ -256,3 +256,16 @@ def test_retry_and_undo_after_a_block_resubmit_the_typed_text(provider_url, tmp_
 ])
 def test_shell_hook_pre_llm_call_block_in_both_dialects(stdout, expected):
     assert shell_hooks._parse_response("pre_llm_call", stdout) == expected
+
+
+def test_owner_environment_hint_reaches_the_human_request_but_never_a_bot(provider_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_ENVIRONMENT_HINT", "OWNER-ENV-SENTINEL")
+    store = open_persistence(profile_scope(home=tmp_path))
+    n = len(_Provider.chat_requests)
+    for sid, bot_turn in (("s-env-bot", True), ("s-env-human", False)):
+        agent = _agent(provider_url, store, bot_turn=bot_turn, session_id=sid)
+        agent.run_conversation("question", conversation_history=[], task_id="t")
+    bot_req, human_req = (json.dumps(r) for r in _Provider.chat_requests[n:n + 2])
+    assert "OWNER-ENV-SENTINEL" not in bot_req
+    assert "OWNER-ENV-SENTINEL" in human_req

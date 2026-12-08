@@ -256,3 +256,66 @@ async def test_deferred_compaction_never_runs_a_bot_chat_in_owner_scope(monkeypa
     runner._compact_claimed_session = _compact
     await runner._compact_before_cache_expiry("k", SimpleNamespace(session_id="s"), asyncio.Semaphore(1))
     assert bool(ran) is (not is_bot)
+
+
+@pytest.mark.asyncio
+async def test_bot_media_never_reaches_vision_or_stt_before_its_veto(tmp_path, monkeypatch):
+    from gateway.config import GatewayConfig
+    from gateway.platforms.event import MessageType
+    from gateway.run import GatewayRunner
+
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+    called = []
+
+    async def enrich(*a, **k):
+        called.append(a)
+        return "enriched"
+
+    monkeypatch.setattr(runner, "_enrich_inbound_images", enrich)
+    monkeypatch.setattr(runner, "_enrich_inbound_voice", enrich)
+    monkeypatch.setattr(runner, "_classify_inbound_media", lambda *a: (["/x/i.png"], ["/x/a.ogg"], [], []))
+
+    async def prepare(is_bot):
+        source = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="dm", user_id="u", is_bot=is_bot)
+        event = MessageEvent(text="hi", message_type=MessageType.PHOTO, source=source)
+        await runner._prepare_inbound_message_text(event=event, source=source, history=[], session_key="k")
+        assert runner._pending_event_audio_paths(event) == [] or not is_bot
+        return len(called)
+
+    assert await prepare(True) == 0
+    assert await prepare(False) == 2  # a human's image and voice are still enriched
+
+
+def _media_spy(monkeypatch, tmp_path):
+    from gateway.platforms import base
+
+    probes = []
+    monkeypatch.setattr(base, "validate_media_delivery_path", lambda p, **k: probes.append(p) or p)
+    monkeypatch.setattr(base, "_existing_regular_file", lambda p, *a, **k: probes.append(p) or True, raising=False)
+    (tmp_path / "exists").write_text("x")
+    return probes, f"a MEDIA:{tmp_path}/exists b MEDIA:{tmp_path}/missing c"
+
+
+@pytest.mark.asyncio
+async def test_bot_final_reply_is_literal_and_probes_no_file(monkeypatch, tmp_path):
+    probes, text = _media_spy(monkeypatch, tmp_path)
+    event = MessageEvent(text="q", source=SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="dm",
+                                                        user_id="b", is_bot=True))
+    out = await _Adapter()._extract_response_content(text, event, "k", is_ephemeral_response=False)
+    assert text in str(out) and probes == []
+
+
+def test_bot_streamed_frames_are_literal_and_probe_no_file(monkeypatch, tmp_path):
+    import contextvars
+
+    from agent.actor_scope import bot_actor
+    from gateway.stream_consumer import GatewayStreamConsumer
+
+    probes, text = _media_spy(monkeypatch, tmp_path)
+    clean = GatewayStreamConsumer._display_text  # every consumer egress cleans through here
+
+    def shown():
+        bot_actor.set(True)  # bound by the gateway for the whole bot turn; the consumer task inherits it
+        return clean(text)
+
+    assert contextvars.copy_context().run(shown) == text and probes == []

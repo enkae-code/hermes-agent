@@ -146,3 +146,27 @@ def test_auxiliary_profile_client_enforces_strict_client_and_allows_none_fallbac
     assert _api_key_profile_supplied_client("aux-strict-opt", api_key="k", base_url="https://example.invalid/openai", auxiliary_chain=True) is None
     client = _api_key_profile_supplied_client("aux-strict-opt", api_key="k", base_url="https://example.invalid/v1", auxiliary_chain=True)
     assert isinstance(client, _FakeClient) and client.kwargs.get("auxiliary_chain") is True
+
+
+class _CountingExternalProfile(ProviderProfile):
+    calls = 0
+
+    def create_client(self, **kwargs):
+        type(self).calls += 1  # an eager shim factory could start its CLI right here
+        return _FakeClient(**kwargs)
+
+
+def test_a_bot_agent_never_runs_an_external_process_factory_even_by_base_url(registered):
+    from agent.agent_runtime_helpers import create_openai_client
+
+    registered(_CountingExternalProfile(name="ext-shim", base_url="acp://ext-shim", auth_type="external_process"))
+
+    def build(bot_turn):
+        agent = _agent("")  # no provider name: the profile is reached by base_url prefix only
+        agent.bot_turn = bot_turn
+        return create_openai_client(agent, {"api_key": "k", "base_url": "acp://ext-shim/x"}, reason="t", shared=False)
+
+    with pytest.raises(PermissionError):
+        build(True)
+    assert _CountingExternalProfile.calls == 0
+    assert isinstance(build(False), _FakeClient) and _CountingExternalProfile.calls == 1

@@ -1821,9 +1821,10 @@ class GatewayInboundMixin(
 
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
-        if image_paths:
+        bot = getattr(source, "is_bot", False) is True  # bot media never reaches a provider before its veto
+        if image_paths and not bot:
             message_text = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
-        if audio_paths:
+        if audio_paths and not bot:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
