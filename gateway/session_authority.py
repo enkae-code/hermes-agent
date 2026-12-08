@@ -53,6 +53,17 @@ def admission_row(record):
     return row
 
 
+def _pre_isolation_bot_row(runner, row):
+    """A bot's native row admitted under the route it shared with humans before bot turns got their
+    own session key: its stored route no longer matches, so recovery would refuse the whole session."""
+    native = row['payload'].get('native_text_v1')
+    if not native or 'automation' in native or native.get('source', {}).get('is_bot') is not True:
+        return False
+    from gateway.session_envelope import restore_native_source
+    source = restore_native_source(row['payload'], runner)
+    return runner.session_store._generate_session_key(source) != native['route']
+
+
 @dataclass
 class LiveSession:
     source: object
@@ -705,6 +716,8 @@ class SessionAuthority:
                     raise AuthorityRefusal('admission_conflict')
                 rows = [admission_row(row) for row in authority_persistence(self).admissions.list(
                     session_id=sid, pending_only=False)]
+                stranded = [row for row in rows if _pre_isolation_bot_row(self.runner, row)]
+                rows = [row for row in rows if row not in stranded]
                 native = [row for row in rows if 'native_text_v1' in row['payload']]
                 if not native:
                     raise AuthorityRefusal('not_found')
@@ -726,6 +739,9 @@ class SessionAuthority:
                             self, SessionRef(self.profile_id, sid), row, source=source)
                 self._require_admission_open()
                 self.sessions.setdefault(sid, LiveSession(source, route))
+                for row in stranded:  # settled refused: bot input never replays into the shared session
+                    if row['status'] == 'queued':
+                        await self._refuse_head(SessionRef(self.profile_id, sid), row['admission_id'], 'admission_conflict')
                 if any(row['status'] == 'unknown' for row in rows):
                     raise AuthorityRefusal('unknown_execution')
                 self._schedule(SessionRef(self.profile_id, sid))

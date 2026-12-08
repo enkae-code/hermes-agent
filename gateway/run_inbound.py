@@ -1536,8 +1536,8 @@ class GatewayInboundMixin(
         message_text = label_shared_sender(
             source, message_text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
-        # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
-        if getattr(event, "channel_context", None):
+        # After the sender-prefix (trigger only). A bot never gets the backfill: it is read with our credentials.
+        if getattr(event, "channel_context", None) and getattr(source, "is_bot", False) is not True:
             message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"
         return message_text
 

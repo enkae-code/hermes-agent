@@ -353,3 +353,18 @@ def test_bot_turn_never_uses_owner_auto_tts(monkeypatch):
         built.clear()
         runner._run_agent_start_streaming_tts(source, "voice", None, [None])
         assert bool(built) is not is_bot  # the streaming speech consumer is never even built for a bot
+
+
+def test_bot_turn_never_gets_the_channel_history_backfill():
+    from types import SimpleNamespace
+    from gateway.run_inbound import GatewayInboundMixin
+
+    runner = SimpleNamespace(config=SimpleNamespace(group_sessions_per_user=True, thread_sessions_per_user=False))
+
+    def text(is_bot):
+        source = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="group", user_id="u", is_bot=is_bot)
+        event = SimpleNamespace(channel_context="OWNER-READ CHANNEL HISTORY")
+        return GatewayInboundMixin._prefix_inbound_sender_context(runner, event, source, "hi")
+
+    assert "OWNER-READ CHANNEL HISTORY" not in text(True)
+    assert "OWNER-READ CHANNEL HISTORY" in text(False)
