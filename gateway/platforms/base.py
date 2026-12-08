@@ -4250,14 +4250,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         image URLs → residual directives → bare local paths (skipped for ephemeral notices so config
         paths stay text; unknown-extension MEDIA tags survive for the bare-path detector). History
         dedup is bare-path only, off-loop, fail-open. An emptied non-empty response is recovered."""
-        # Captured before extract_media strips it: images then go via send_document (no recompression).
-        force_document = "[[as_document]]" in response
+        force_document = "[[as_document]]" in response  # read before extract_media strips it (no recompression)
         pre_extract = response
         # The handler's routed profile scope is gone by now; Docker MEDIA translation and the
         # bare-path validator infer the sandbox from the ACTIVE profile (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            bot = getattr(event.source, "is_bot", False) is True  # a bot turn has no file authority
+            media_files = [] if bot else self.filter_media_delivery_paths(media_files, session_key=session_key)
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
@@ -4266,7 +4266,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if images:
                 logger.info("[%s] extract_images found %d image(s) in response (%d chars)", self.name, len(images), len(response))
             local_files = []
-            if not is_ephemeral_response:
+            if not is_ephemeral_response and not bot:
                 local_files, text_content = self.extract_local_files(text_content)
                 local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
             from gateway.platforms.docker_media_paths import hand_back_unreadable_media

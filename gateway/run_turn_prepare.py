@@ -624,6 +624,8 @@ class GatewayTurnPrepareMixin:
 
     def _hmwa_auto_load_skills(self, event, _auto, _quick_key, session_key):
         """Prepend topic/channel-bound skill payload(s) to ``event.text`` on a new session."""
+        if getattr(event.source, "is_bot", False) is True:
+            return  # a bound skill is the owner's instructions; a bot turn never gets them
         _skill_names = [_auto] if isinstance(_auto, str) else list(_auto)
         try:
             from agent.skill_commands import _load_skill_payload, _build_skill_message

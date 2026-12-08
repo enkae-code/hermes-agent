@@ -754,6 +754,10 @@ def build_session_key(
             group_sessions_per_user and not (thread_id and not thread_sessions_per_user)
             and not getattr(source, "shared_session", False)
         )
+    # A bot never shares a human's session: its own key keeps batching, pending slots, the running
+    # turn, the agent cache and the stored prompt apart from the owner's (bot-turn isolation).
+    is_bot = getattr(source, "is_bot", False) is True
+    isolate_user = isolate_user or is_bot
     # Duck-typed sources may lack user_id_alt: read the participant only when it matters.
     participant_id = _canonical_participant(source) if (isolate_user or not is_dm) else None
 
@@ -763,7 +767,7 @@ def build_session_key(
     if chat_id:
         parts.append(chat_id)
     # DMs put the participant before the thread; groups/threads put it after.
-    user_part = [str(participant_id)] if isolate_user and participant_id else []
+    user_part = [str(participant_id)] if isolate_user and participant_id else (["bot"] if is_bot else [])
     thread_part = [thread_id] if thread_id else []
     parts += user_part + thread_part if is_dm else thread_part + user_part
     return ":".join(str(part) for part in parts)

@@ -187,7 +187,7 @@ class GatewaySessionAgentMixin:
             fallback_model=None if api_runtime_locked() else self._runner._refresh_fallback_model(),
             skip_context_files=skip_context_files or is_bot,
             # Keep the persona even with minimal context: soul identity is one small file.
-            load_soul_identity=not bool(policy and policy.ignore_rules),
+            load_soul_identity=not bool(policy and policy.ignore_rules) and not is_bot,
             skip_memory=bool(policy and policy.ignore_rules) or is_bot,
             bot_turn=is_bot,
             pass_session_id=bool(policy and policy.pass_session_id),

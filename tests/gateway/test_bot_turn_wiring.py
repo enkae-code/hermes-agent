@@ -84,4 +84,6 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
     assert bot.bot_turn is True
     assert bot.prefill_messages == []
     assert bot.skip_context_files and bot.skip_memory
+    # No SOUL reaches a bot (owner prompt text is dropped earlier, in _combined_ephemeral_prompt).
+    assert bot.load_soul_identity is False and human.load_soul_identity is True
     assert GatewayAgentCacheMixin._agent_config_signature("m", {}, [], "", skip_context_files=True, bot_turn=False) != GatewayAgentCacheMixin._agent_config_signature("m", {}, [], "", skip_context_files=True, bot_turn=True)

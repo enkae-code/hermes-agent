@@ -1284,6 +1284,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         api = api_execution.get()
         if api is not None:
             return api['settings'].get('ephemeral_system_prompt') or ''
+        if getattr(ctx.source, "is_bot", False) is True:
+            return ""  # session context, channel and profile prompts are the owner's; a bot turn gets none
         combined = ctx.context_prompt or ""
         for extra in (
             (ctx.channel_prompt or "").strip(),
