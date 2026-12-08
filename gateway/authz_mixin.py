@@ -880,12 +880,7 @@ class GatewayAuthorizationMixin:
 
     def _principal_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool) -> bool:
         """The allowlist verdict alone, before the bot loop guard."""
-        from gateway.relay import relay_bot_deny_unconfirmed
         from gateway.session_local import authorize_local_source
-        # A stale connector row may still admit bots, decoded as humans: refuse before every grant until overwritten.
-        if source.delivered_via_upstream_relay is True and relay_bot_deny_unconfirmed(
-                getattr(source.platform, "value", source.platform)):
-            return False
         local_verdict = authorize_local_source(self, source)
         if local_verdict is not None:
             return local_verdict

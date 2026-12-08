@@ -747,23 +747,14 @@ Body (`gateway/relay/__init__.py` `relay_relevance_policy()` → `send_relay_pol
 | `platform` | string | the fronted platform (`relay_platform_identity`) | which platform this policy applies to. |
 | `requireAddress` | bool | `require_mention` | a non-owner message must @mention / reply-to the bot to be relevant. |
 | `freeResponseScopes` | string[] | `free_response_channels` | scope (channel) ids where `requireAddress` is waived. Same scope vocabulary as §7.1's scope grants. |
-| `allowOtherBots` | bool | always `false` | admit bot-authored messages. Never requested: the relay envelope carries no actor type, so an admitted bot would act as a human. |
+| `allowOtherBots` | bool | `{PLATFORM}_ALLOW_BOTS ∈ {mentions, all}` | admit bot-authored messages (default off). |
 
 Auth is the per-gateway upgrade token (§6.1), so the connector attaches the
 policy to the authenticated instance. The gateway is the **source of truth** and
 re-declares **every boot** (a full replace, mirroring the `routeKeys` upsert at
-provision — self-healing). An all-default policy is still sent, so a
-stale row from an earlier boot (e.g. one that admitted bots) is always overwritten. Until this process has a direct
-`200` (redirects are not followed) from the connector and instance its live socket was built with, relayed deliveries
-on that platform are refused, since a stale row (from an earlier build, a rollback, or another connector) could still
-admit bots that would decode as humans. The refusal is decided when the frame is received, before any processing, and
-refused deliveries are ACKed and dropped, not held for later: one that arrived before
-the acknowledgement may already have passed the stale row, and the envelope cannot say whether its sender was a bot.
-The declaration is retried in the background against the live binding (5s, 15s, 60s, then every 5 min); rebuilding the
-transport for a different connector or instance refuses again until that binding acknowledges, and an acknowledgement
-from a superseded binding is ignored. A redirected WebSocket upgrade is refused rather than followed, so the socket is
-always on the connector the policy was declared to. With an explicit platform list, deliveries for a platform outside it are refused. The POST never blocks boot: a failure
-logs and boot proceeds — relevance is an optimization
+provision — self-healing). When the projected policy is all-default the gateway
+sends nothing (the connector's absent-row default already matches). The POST is
+**fail-soft**: a failure logs and boot proceeds — relevance is an optimization
 layered on the authorization gate (§7.1), never a boot dependency. There is **no
 new gateway inbound surface** and **no new credential** — it reuses the
 per-gateway secret and the same host as `/relay/provision`.

@@ -137,57 +137,6 @@ async def test_inbound_frame_reaches_handler(server):
         await t.disconnect()
 
 
-@pytest.mark.asyncio
-async def test_a_frame_received_before_the_policy_is_acknowledged_is_acked_and_dropped_at_receipt(server, monkeypatch):
-    from gateway import relay
-
-    monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", {"discord"})
-    server._to_push = [
-        {
-            "type": "inbound",
-            "event": {"text": "early", "message_type": "text", "source": {"platform": "discord", "chat_id": "c1"}},
-            "bufferId": "buf-early",
-        }
-    ]
-    received = []
-    t = WebSocketRelayTransport(server.url, "discord", "appShared")
-    t.set_inbound_handler(lambda ev: received.append(ev) or asyncio.sleep(0))
-    await t.connect()
-    try:
-        await t.handshake()
-        for _ in range(100):
-            if {"type": "inbound_ack", "bufferId": "buf-early"} in server.received:
-                break
-            await asyncio.sleep(0.02)  # health: allow HX013 -- polls a real socket for the connector-side ACK frame
-        relay._BOT_DENY_UNCONFIRMED.discard("discord")  # a later acknowledgement cannot admit it: it never reached the handler
-        assert received == []
-        assert {"type": "inbound_ack", "bufferId": "buf-early"} in server.received
-    finally:
-        await t.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_a_redirected_upgrade_is_refused_not_followed(server):
-    from http import HTTPStatus
-
-    def _redirect(connection, request):
-        response = connection.respond(HTTPStatus.FOUND, "")
-        response.headers["Location"] = server.url
-        return response
-
-    redirector = await websockets.serve(lambda ws: ws.wait_closed(), "127.0.0.1", 0, process_request=_redirect)
-    port = next(iter(redirector.sockets)).getsockname()[1]
-    t = WebSocketRelayTransport(f"ws://127.0.0.1:{port}", "discord", "appShared")
-    try:
-        with pytest.raises(Exception):
-            await t.connect()
-        assert server.received == []  # never reached the connector the policy was not declared to
-    finally:
-        await t.disconnect()
-        redirector.close()
-        await redirector.wait_closed()
-
-
 # ── Phase 7 Unit 7d-B: terminal 4401 (opt-out revocation) ────────────────────
 
 
