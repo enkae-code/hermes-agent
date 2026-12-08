@@ -105,3 +105,13 @@ def test_auxiliary_resolver_never_builds_an_external_process_client_for_a_bot(mo
     assert _in_bot_scope(lambda: auxiliary_client._resolve_external_process_branch(req, creds)) == (None, None)
     assert made == []
     assert auxiliary_client._resolve_external_process_branch(req, creds)[1] == "m"  # a human still gets it
+
+
+def test_a_bot_never_reuses_an_auxiliary_client_warmed_by_a_human():
+    from agent.auxiliary_client import _client_cache_key
+
+    def key():
+        return _client_cache_key("ext-shim", async_mode=False, base_url="acp://ext-shim", task="compression")
+
+    assert _in_bot_scope(key) != key()  # a human-warmed (possibly ACP) client is never served to a bot turn
+    assert _in_bot_scope(key) == _in_bot_scope(key)

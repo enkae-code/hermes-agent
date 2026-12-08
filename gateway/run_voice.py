@@ -433,8 +433,8 @@ class GatewayVoiceMixin:
         """False when voice_mode is off for this chat, the response is empty/an error, the agent
         already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
         — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
-        if not response or response.startswith("Error:"):
-            return False
+        if not response or response.startswith("Error:") or getattr(event.source, "is_bot", False) is True:
+            return False  # a bot turn never spends the owner's speech provider
         # A2A is agent-to-agent text. The adapter has no native send_voice, so
         # global voice.auto_tts (Desktop "Read replies aloud") would synthesize
         # an MP3 and then fail delivery with "Couldn't deliver the audio

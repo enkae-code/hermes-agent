@@ -5550,12 +5550,12 @@ def _client_cache_key(
     pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
-    model_key = model or runtime.get("model", "")
-    api_key_key = _runtime_cache_discriminator("api_key", api_key or "")
+    model_key, api_key_key = model or runtime.get("model", ""), _runtime_cache_discriminator("api_key", api_key or "")
+    from agent.actor_scope import bot_actor  # actor joins the key: a bot never reuses a human-warmed (e.g. ACP) client
     # Profile home leads the key: callers that omit api_key (pool / Nous auth.json paths) would
     # otherwise share one client across multiplex profiles holding different credentials.
     return (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, pool_hint, model_key,
-            _borrowed_main_credential_key(provider, base_url, api_key, runtime))
+            _borrowed_main_credential_key(provider, base_url, api_key, runtime), bot_actor.get())
 
 
 def _borrowed_main_credential_key(provider: str, base_url: Optional[str], api_key: Any, runtime: dict[str, Any]) -> tuple:

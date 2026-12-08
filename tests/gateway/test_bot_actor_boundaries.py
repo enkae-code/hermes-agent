@@ -1,3 +1,4 @@
+import asyncio
 """A bot actor never shares a human's session and a bot turn cannot make the gateway send host files."""
 
 import pytest
@@ -277,9 +278,10 @@ async def test_bot_media_never_reaches_vision_or_stt_before_its_veto(tmp_path, m
 
     async def prepare(is_bot):
         source = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="dm", user_id="u", is_bot=is_bot)
-        event = MessageEvent(text="hi", message_type=MessageType.PHOTO, source=source)
+        event = MessageEvent(text="hi", message_type=MessageType.VOICE, source=source,
+                             media_urls=["/x/a.ogg"], media_types=["audio/ogg"])
         await runner._prepare_inbound_message_text(event=event, source=source, history=[], session_key="k")
-        assert runner._pending_event_audio_paths(event) == [] or not is_bot
+        assert (runner._pending_event_audio_paths(event) == []) is is_bot  # queued/busy STT path too
         return len(called)
 
     assert await prepare(True) == 0
@@ -319,3 +321,35 @@ def test_bot_streamed_frames_are_literal_and_probe_no_file(monkeypatch, tmp_path
         return clean(text)
 
     assert contextvars.copy_context().run(shown) == text and probes == []
+
+
+def test_bot_turn_never_uses_owner_auto_tts(monkeypatch):
+    from gateway.platforms.event import MessageType
+    from gateway.run import GatewayRunner
+
+    adapter = _Adapter()
+    monkeypatch.setattr(adapter, "_should_auto_tts_for_chat", lambda chat_id: True)
+    monkeypatch.setattr(adapter, "_streaming_tts_turn_completed", lambda *a, **k: False)
+    runner = object.__new__(GatewayRunner)
+    runner._gateway_loop = asyncio.new_event_loop()
+    built = []
+
+    class _Consumer:
+        active = False
+
+        def __init__(self, **kw):
+            built.append(kw)
+
+    monkeypatch.setattr("gateway.streaming_tts_consumer.StreamingTTSConsumer", _Consumer)
+    monkeypatch.setattr("tools.tts_tool._load_tts_config", dict)
+    monkeypatch.setattr(runner, "_voice_key_for_source", lambda s: "k", raising=False)
+    monkeypatch.setattr(runner, "_delivery_adapter_for", lambda s: adapter, raising=False)
+    for is_bot in (True, False):
+        source = SessionSource(platform=Platform.DISCORD, chat_id="c", chat_type="dm", user_id="u", is_bot=is_bot)
+        event = MessageEvent(text="hi", message_type=MessageType.VOICE, source=source)
+        runner._voice_mode = {"k": "all"}
+        assert adapter._wants_auto_tts(event, "k", asyncio.Event(), "reply", []) is not is_bot
+        assert runner._should_send_voice_reply(event, "reply", [], already_sent=True) is not is_bot
+        built.clear()
+        runner._run_agent_start_streaming_tts(source, "voice", None, [None])
+        assert bool(built) is not is_bot  # the streaming speech consumer is never even built for a bot

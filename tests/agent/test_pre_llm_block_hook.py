@@ -261,11 +261,12 @@ def test_shell_hook_pre_llm_call_block_in_both_dialects(stdout, expected):
 def test_owner_environment_hint_reaches_the_human_request_but_never_a_bot(provider_url, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HERMES_ENVIRONMENT_HINT", "OWNER-ENV-SENTINEL")
+    monkeypatch.setattr("agent.environment_probe.get_environment_probe_line", lambda: "OWNER-PROBE-SENTINEL")
     store = open_persistence(profile_scope(home=tmp_path))
     n = len(_Provider.chat_requests)
     for sid, bot_turn in (("s-env-bot", True), ("s-env-human", False)):
         agent = _agent(provider_url, store, bot_turn=bot_turn, session_id=sid)
         agent.run_conversation("question", conversation_history=[], task_id="t")
     bot_req, human_req = (json.dumps(r) for r in _Provider.chat_requests[n:n + 2])
-    assert "OWNER-ENV-SENTINEL" not in bot_req
-    assert "OWNER-ENV-SENTINEL" in human_req
+    for owner_text in ("OWNER-ENV-SENTINEL", "OWNER-PROBE-SENTINEL", "Active Hermes profile"):
+        assert owner_text not in bot_req and owner_text in human_req, owner_text

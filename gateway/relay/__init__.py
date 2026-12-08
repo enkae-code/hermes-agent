@@ -785,8 +785,7 @@ def send_relay_policy() -> bool:
     dial_url = relay_url()
     if not dial_url:
         return False
-    _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities()
-                                 if os.environ.get(f"{p.upper()}_ALLOW_BOTS", "").lower().strip() in {"mentions", "all"})
+    _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities())  # any earlier boot may have allowed bots
 
     gateway_id, secret = relay_connection_auth()
     if not gateway_id or not secret:

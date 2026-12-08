@@ -1086,11 +1086,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # consumer via ``streaming_tts_consumer_holder[0]``. Gates: voice input, auto-TTS enabled for this
         # chat, adapter supports streaming, and a usable streaming TTS provider configured. See #60671.
         _stts_adapter = self._delivery_adapter_for(source)
-        _is_voice_input = (
-            message_type is not None
-            and str(getattr(message_type, "value", message_type)).lower() == "voice"
-        )
-        if _stts_adapter is None or not _is_voice_input or not _stts_adapter._should_auto_tts_for_chat(source.chat_id):
+        _is_voice_input = message_type is not None and str(getattr(message_type, "value", message_type)).lower() == "voice"
+        if (_stts_adapter is None or not _is_voice_input or getattr(source, "is_bot", False) is True  # never for a bot
+                or not _stts_adapter._should_auto_tts_for_chat(source.chat_id)):
             return
         try:
             from gateway.streaming_tts_consumer import StreamingTTSConsumer

@@ -153,14 +153,18 @@ def test_send_fail_soft_on_transport_error(monkeypatch):
 
 
 
+@pytest.mark.parametrize("allow_bots", ["all", None])  # None: the flag was removed after an allowing boot
 @pytest.mark.parametrize("post", ["ok", "http-500", "raises"])
-def test_relay_refuses_delivery_until_a_stale_bot_admission_is_overwritten(monkeypatch, post):
+def test_relay_refuses_delivery_until_a_stale_bot_admission_is_overwritten(monkeypatch, post, allow_bots):
     from gateway.config import Platform
     from gateway.run import GatewayRunner
     from gateway.session import SessionSource
 
     _arm(monkeypatch)
-    monkeypatch.setenv("DISCORD_ALLOW_BOTS", "all")  # an earlier boot may have sent allowOtherBots:true
+    if allow_bots:
+        monkeypatch.setenv("DISCORD_ALLOW_BOTS", allow_bots)
+    else:
+        monkeypatch.delenv("DISCORD_ALLOW_BOTS", raising=False)
     monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
     monkeypatch.setattr(relay, "_BOT_DENY_UNCONFIRMED", set())
 

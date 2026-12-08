@@ -740,7 +740,7 @@ def _post_workspace_parts(agent: Any) -> list[str]:
     (config.yaml agent.environment_probe; one line, nothing when clean, skipped
     for remote backends), bot-mode protocol, platform hint."""
     parts: list[str] = []
-    if getattr(agent, "_environment_probe", True):
+    if getattr(agent, "_environment_probe", True) and getattr(agent, "bot_turn", False) is not True:  # host toolchain
         try:
             from agent.environment_probe import get_environment_probe_line
             parts.append(get_environment_probe_line())
@@ -829,7 +829,8 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     volatile_parts.extend(_plugin_section_blocks(_frozen_plugin_prompt_sections(agent), "after_memory"))
     # The profile line names this home's path, so it rides in the volatile tier: the stable
     # prefix then stays byte-identical across every profile (and home) on the host.
-    volatile_parts.append(_active_profile_line(agent))
+    if not bot:  # profile and default-home paths are host metadata
+        volatile_parts.append(_active_profile_line(agent))
     volatile_parts.append(_timestamp_line(agent))
     # Keep the renderer-owned runtime anchor after all user/plugin prose so quoted
     # host examples cannot shadow it during persisted-prompt validation.
