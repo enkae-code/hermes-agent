@@ -584,3 +584,23 @@ async def test_skill_handler_known_and_unknown_produce_same_rejection(
     assert known_kwargs == unknown_kwargs
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id,is_bot_flag,allowed", [
+    ("777", False, False),       # an account the operator listed in bot_users
+    ("888", True, False),        # Discord's own bot flag
+    ("100200300", False, True),  # an admitted human
+])
+async def test_a_bot_actor_gets_no_native_slash_interaction(adapter, monkeypatch, user_id, is_bot_flag, allowed):
+    """Native /thread creates the thread and /skill autocomplete lists the catalog before any gateway
+    event exists, so the bot actor rule applies at this gate (the runner never sees these)."""
+    monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "true")
+    adapter.config.extra["bot_users"] = ["777"]
+    user = SimpleNamespace(id=int(user_id), name="u", bot=is_bot_flag)
+    adapter._create_thread = AsyncMock(return_value={"success": False, "error": "stub"})
+    adapter._defer_unless_expired = AsyncMock(return_value=False)
+
+    assert adapter._evaluate_slash_authorization(_make_interaction(user_id, user=user))[0] is allowed
+    await adapter._handle_thread_create_slash(_make_interaction(user_id, user=user), name="t")
+    assert adapter._create_thread.called is allowed

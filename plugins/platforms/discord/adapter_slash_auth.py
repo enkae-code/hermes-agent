@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional, Tuple
 
+from gateway.platforms.helpers import configured_bot_user
+
 try:
     import discord
 except ImportError:  # the adapter does not start without discord.py
@@ -75,6 +77,10 @@ class DiscordSlashAuthMixin:
                 return (False, "missing interaction.user with allowlist configured")
             return (False, "missing interaction.user")
         user_id = str(user.id)
+        # A bot actor (Discord's flag, or an account in bot_users) gets no native interaction: /thread and
+        # /skill act or answer before any gateway event exists, so the runner's bot-turn rules never see them.
+        if getattr(user, "bot", False) is True or configured_bot_user(getattr(self, "config", None), user_id):
+            return (False, "bot actor (Discord bot flag or bot_users)")
         # guild + is_dm scope the role check so the cross-guild DM bypass can't land via slash.
         # See #12136.
         interaction_guild = getattr(interaction, "guild", None)
