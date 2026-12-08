@@ -909,6 +909,20 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
             logger.warning("withheld-prompt rewrite failed for session=%s", agent.session_id or "none", exc_info=True)
 
 
+def _bot_reaches_external_runtime(agent: Any) -> bool:
+    """True when this bot turn could reach an external-process (ACP) CLI, whose own tools and fs callbacks act on
+    the owner's host: the primary, or any auxiliary task route (compression, titles, vision; "auto" follows the
+    primary). Vetoed as a ``pre_llm_call`` block so turn-start compaction never runs. Fallback entries are refused
+    one by one at route binding instead, so an ACP fallback does not refuse the whole turn."""
+    from agent.auxiliary_task_config import _get_auxiliary_task_config
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+
+    tasks = load_config_readonly().get("auxiliary") or {}
+    providers = [agent.provider, *(_get_auxiliary_task_config(str(task)).get("provider") for task in tasks)]
+    return any(_is_external_process_provider(str(p or "").strip().lower()) for p in providers)
+
+
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
     messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
@@ -918,7 +932,11 @@ def _collect_pre_llm_call_context(
     runaway plugin can't inflate every subsequent turn's prompt. Each
     ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
     without a message is ignored, as for ``pre_tool_call``."""
-    if getattr(agent, "_persist_disabled", False) or getattr(agent, "bot_turn", False) is True:
+    if getattr(agent, "bot_turn", False) is True:
+        if blocks is not None and _bot_reaches_external_runtime(agent):
+            blocks.append("This agent does not answer other bots on an external-process runtime.")
+        return ""
+    if getattr(agent, "_persist_disabled", False):
         return ""
     try:
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook

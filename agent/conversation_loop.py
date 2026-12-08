@@ -1633,9 +1633,6 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     veto finalizes with no inference request (the block message closes the transcript pair);
     the opt-in codex app-server runtime runs the whole turn in its subprocess
     (agent/transports/codex_app_server_session.py)."""
-    from hermes_cli.runtime_provider_backends import _is_external_process_provider
-    if getattr(agent, "bot_turn", False) is True and _is_external_process_provider(agent.provider):  # CLI tools + fs callbacks act on the host
-        block_message = block_message or "This agent does not answer other bots on an external-process runtime."
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
