@@ -3794,9 +3794,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue
-                    # User speech is activity too; keeps active listeners connected.
-                    self._reset_voice_timeout(guild_id)
-                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for, listening=True)
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -3817,15 +3815,19 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 return None
         return None if member is None else getattr(member, "bot", False) is True
 
-    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
+    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None,
+                                   *, listening: bool = False):
         """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT.
 
         Every capture path (the listen loop and the leave flush) lands here, so the speaker is classified
-        here: a bot speaker (Discord's flag or bot_users) or an unresolvable one never reaches STT."""
+        here: a bot speaker (Discord's flag or bot_users) or an unresolvable one never reaches STT, and
+        only a resolved human's speech while *listening* (not the leave flush) counts as activity."""
         from speech.voice_mode_transcript import is_whisper_hallucination
         guild = self._client.get_guild(guild_id) if self._client is not None else None
         if await self._voice_speaker_is_bot(guild, user_id) is not False:
             return
+        if listening:
+            self._reset_voice_timeout(guild_id)  # keeps active listeners connected
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
         tmp_f.close()

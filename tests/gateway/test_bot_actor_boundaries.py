@@ -690,8 +690,10 @@ async def test_a_discord_voice_bot_speaker_never_reaches_stt_nor_dispatches():
          patch("speech.transcription.transcriber.transcribe_audio", stt):
         await adapter._voice_listen_loop(1)
 
-    # Only resolved humans reach STT and dispatch: no Discord bot, no configured bot_users id, no unresolved speaker.
+    # Only resolved humans reach STT, dispatch, or count as activity: no Discord bot, no configured
+    # bot_users id, no unresolved speaker.
     assert stt.call_count == 2
+    assert adapter._reset_voice_timeout.call_count == 2
     assert [c.kwargs["user_id"] for c in callback.await_args_list] == [human, uncached_human]
 
 
@@ -737,6 +739,7 @@ async def test_a_discord_voice_leave_flush_classifies_each_speaker_before_stt():
     adapter._voice_receivers[1] = receiver
     adapter._voice_input_callback = callback = AsyncMock()
     adapter._is_allowed_user = MagicMock(return_value=True)
+    adapter._reset_voice_timeout = MagicMock()
     cached = {human: SimpleNamespace(bot=False), bot: SimpleNamespace(bot=True), listed: SimpleNamespace(bot=False)}
     guild = SimpleNamespace(get_member=cached.get, fetch_member=fetch_member)
     adapter._client = SimpleNamespace(get_guild=lambda _gid: guild)
@@ -747,12 +750,13 @@ async def test_a_discord_voice_leave_flush_classifies_each_speaker_before_stt():
         await adapter.leave_voice_channel(1)
 
     assert stt.call_count == 1
+    adapter._reset_voice_timeout.assert_not_called()  # leaving never re-arms the idle timer
     assert [c.kwargs["user_id"] for c in callback.await_args_list] == [human]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tapper,resolved", [("777", False), ("12345", True)])
-async def test_a_telegram_approval_button_refuses_a_configured_bot_account(tapper, resolved):
+async def test_a_telegram_approval_button_refuses_a_configured_bot_account(monkeypatch, tapper, resolved):
     """A bot_users account cannot settle an approval by tapping its button; a human still can."""
     import os
     from unittest.mock import AsyncMock, MagicMock, patch
@@ -763,14 +767,39 @@ async def test_a_telegram_approval_button_refuses_a_configured_bot_account(tappe
     adapter._bot, adapter._app = AsyncMock(), MagicMock()
     adapter._approval_state[3] = "agent:main:telegram:group:12345:99"
     adapter._approval_request_ids[3] = "req-3"
+    from approval import gate as approval
+    from approval.gateway_wait import _ApprovalEntry
+    monkeypatch.setitem(approval._gateway_queues, "agent:main:telegram:group:12345:99",
+                        [_ApprovalEntry({"request_id": "req-3", "command": "make deploy"})])
     query = AsyncMock()
-    query.data = "ea:once:3"
+    query.data = "ea:deny:3"
     query.message = MagicMock(chat_id=12345)
     query.from_user = MagicMock(id=tapper, first_name="tapper")
 
     with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
-         patch("approval.gate.resolve_gateway_approval_card", return_value=1) as resolve:
+         patch("approval.gate.resolve_gateway_approval_card", wraps=approval.resolve_gateway_approval_card) as resolve:
         await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
 
-    assert resolve.called is resolved
+    assert resolve.called is resolved  # the shared approval_refusal stops the bot before the resolver
     assert (3 in adapter._approval_state) is not resolved  # the bot's tap leaves the approval pending
+
+
+@pytest.mark.parametrize("clicker,refused", [("777", True), ("12345", False)])
+def test_a_configured_bot_account_cannot_answer_an_approval_on_any_surface(monkeypatch, clicker, refused):
+    """Every native surface (Discord, Slack, Teams, Matrix, Telegram buttons and reactions) asks the
+    shared approval_refusal, then settles through resolve_gateway_approval_card: both refuse a
+    bot_users account and leave the request pending, while a human still settles it."""
+    from approval import gate as approval
+    from approval.gateway_wait import _ApprovalEntry
+    from gateway.approval_actor import approval_refusal, may_answer
+
+    entry = _ApprovalEntry({"request_id": "r1", "command": "make deploy"})
+    monkeypatch.setitem(approval._gateway_queues, "sk", [entry])
+    extra = {"bot_users": ["777"]}
+
+    # "deny": every request starts Deny-only until its card shows the whole command.
+    assert (approval_refusal("sk", clicker, extra=extra, request_id="r1", choice="deny") is not None) is refused
+    assert approval.resolve_gateway_approval_card("sk", "deny", "r1", actor_id=clicker, extra=extra) == (0 if refused else 1)
+    assert (approval._gateway_queues.get("sk") == [entry]) is refused
+    # Slash-confirm, clarify, picker and update prompts share the same decision.
+    assert may_answer({"approvers": ["*"], "requester_id": "1"}, clicker, extra=extra) is not refused

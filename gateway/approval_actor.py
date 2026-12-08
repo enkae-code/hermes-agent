@@ -68,6 +68,8 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     from gateway.slash_access import SlashAccessPolicy, _coerce_id_list, policy_for_chat_type
 
     actor = str(actor_id or "").strip()
+    if _is_configured_bot(actor, extra):
+        return _NO_REQUESTER
     if extra is not None:
         policy = policy_for_chat_type(extra, authority.get("chat_type"))
     elif isinstance(admin_ids, SlashAccessPolicy):
@@ -97,6 +99,16 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     if actor and (actor == requester or actor in approvers or actor in policy.admin_user_ids):
         return None
     return str(authority.get("requester_name") or requester or _NO_REQUESTER)
+
+
+def _is_configured_bot(actor_id: Any, extra: Any) -> bool:
+    """An operator-designated bot (the surface's ``bot_users``) answers no prompt: no approval, slash
+    confirmation, clarify, picker or update prompt, on any surface. Text answers refuse bot actors in
+    ``gateway.run_busy``; this is the same rule for clicks and reactions, which carry no ``is_bot``."""
+    from types import SimpleNamespace
+    from gateway.bot_loop_guard import configured_bot_user
+
+    return isinstance(extra, dict) and configured_bot_user(SimpleNamespace(extra=extra), actor_id)
 
 
 def approval_commands(choice: Optional[str] = None) -> tuple[str, ...]:
@@ -182,7 +194,7 @@ def _authority_refusal(authority: Any, actor_id: Any, admin_ids: Any, extra: Any
     # An empty authority ({}) records no restriction: anyone admitted answers, as on main. An
     # unadmitted sender (``may_answer``'s ``admitted``) needs a recorded requester to match.
     if not authority or not isinstance(authority, dict):
-        return None if admitted else _NO_REQUESTER
+        return None if admitted and not _is_configured_bot(actor_id, extra) else _NO_REQUESTER
     return _refusal(authority, actor_id, admin_ids, extra, commands, admitted)
 
 
