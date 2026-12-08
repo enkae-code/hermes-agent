@@ -12,6 +12,7 @@ gated on ``skip_memory``.
 
 
 from run_agent import AIAgent
+import pytest
 
 
 class _FakeOpenAI:
@@ -156,17 +157,25 @@ def test_bot_agent_never_selects_a_plugin_context_engine(monkeypatch):
     from types import SimpleNamespace
     from agent import agent_init
 
+    class Sentinel(Exception):
+        pass
+
     calls = []
-    monkeypatch.setattr(agent_init, "_select_context_engine", lambda cfg: calls.append(cfg))
+
+    def select(cfg):
+        calls.append(cfg)
+        return None
+
+    def stop_compressor(**kwargs):
+        raise Sentinel
+
+    monkeypatch.setattr(agent_init, "_select_context_engine", select)
+    monkeypatch.setattr(agent_init, "ContextCompressor", stop_compressor)
     bot = SimpleNamespace(bot_turn=True)
-    try:
+    with pytest.raises(Sentinel):
         agent_init._build_context_engine(bot, {"context": {"engine": "x"}}, None, None, 0, None)
-    except Exception:
-        pass  # only the engine-selection decision matters here
     assert calls == []
     human = SimpleNamespace(bot_turn=False)
-    try:
+    with pytest.raises(Sentinel):
         agent_init._build_context_engine(human, {"context": {"engine": "x"}}, None, None, 0, None)
-    except Exception:
-        pass
     assert len(calls) == 1

@@ -33,6 +33,8 @@ async def _inject(route, source, tmp_path, monkeypatch):
     event = MessageEvent(text="/steer check the logs" if route == "explicit" else "check the logs",
                          source=source, message_id="m2")
     receiver = _Receiver()
+    pending = {}
+    runner._delivery_adapter_for = lambda _source: type("Adapter", (), {"_pending_messages": pending})()
     runner._session_state("key").turn.agent = receiver
     if route == "explicit":
         await runner._busy_steer_command(event, "key", source)
@@ -43,7 +45,7 @@ async def _inject(route, source, tmp_path, monkeypatch):
     else:
         await runner._resolve_busy_steer_or_redirect(
             event, "key", "interrupt" if route == "redirect" else "steer", receiver)
-    return receiver.payload
+    return receiver.payload, pending
 
 
 @pytest.mark.asyncio
@@ -51,7 +53,9 @@ async def _inject(route, source, tmp_path, monkeypatch):
 async def test_bot_message_is_not_steered_or_redirected(route, tmp_path, monkeypatch):
     bot = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
                         user_name="Ticket Bot", is_bot=True)
-    assert await _inject(route, bot, tmp_path, monkeypatch) is None
+    payload, pending = await _inject(route, bot, tmp_path, monkeypatch)
+    assert payload is None
+    assert pending["key"].source.is_bot is True
 
 
 @pytest.mark.asyncio
@@ -62,21 +66,31 @@ async def test_bot_busy_mode_queues_instead_of_steering_or_redirecting(mode, tmp
     runner = GatewayRunner(config=GatewayConfig(group_sessions_per_user=False))
     runner._busy_input_mode = mode
     assert runner._effective_busy_input_mode(bot) == "queue"
-    payload = await _inject("redirect" if mode == "interrupt" else "normal", bot, tmp_path, monkeypatch)
+    payload, pending = await _inject("redirect" if mode == "interrupt" else "normal", bot, tmp_path, monkeypatch)
     assert payload is None
+    assert pending["key"].source.is_bot is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["redirect", "priority_redirect"])
+async def test_human_busy_interrupt_delivers_payload(route, tmp_path, monkeypatch):
+    human = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
+                         user_name="Ana")
+    payload, _pending = await _inject(route, human, tmp_path, monkeypatch)
+    assert payload and payload.endswith("check the logs")
 
 
 @pytest.mark.asyncio
 async def test_human_busy_mode_still_steers(tmp_path, monkeypatch):
     human = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
                           user_name="Ana")
-    payload = await _inject("normal", human, tmp_path, monkeypatch)
+    payload, _pending = await _inject("normal", human, tmp_path, monkeypatch)
     assert payload and payload.endswith("check the logs")
 
 
 @pytest.mark.asyncio
 async def test_mid_turn_message_in_a_private_chat_stays_unlabelled(tmp_path, monkeypatch):
     dm = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", user_id="42", user_name="Ana")
-    payload = await _inject("normal", dm, tmp_path, monkeypatch)
+    payload, _pending = await _inject("normal", dm, tmp_path, monkeypatch)
     assert payload.endswith("\n\ncheck the logs") and "[Ana]" not in payload
     assert "from_bot" not in json.loads(payload.splitlines()[1])

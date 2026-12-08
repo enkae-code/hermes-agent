@@ -82,12 +82,18 @@ def test_bot_first_turn_never_seeds_the_session_prompt(provider_url, tmp_path, m
     try:
         bot = _agent(provider_url, store, bot_turn=True)
         bot.run_conversation("bot first", conversation_history=[], task_id="t")
+        bot_sys = _Provider.chat_requests[-1]["messages"][0]["content"]
+        bot_tools = _Provider.chat_requests[-1].get("tools")
         record = store.sessions.get("s-block")
         assert record is None or not record.system_prompt
 
-        human = _agent(provider_url, store)
+        human = _agent(provider_url, store, enabled_toolsets=["file"])
         human.run_conversation("human follows", conversation_history=[], task_id="t")
-        assert store.sessions.get("s-block").system_prompt == _Provider.chat_requests[-1]["messages"][0]["content"]
+        human_request = _Provider.chat_requests[-1]
+        assert human_request["messages"][0]["content"] != bot_sys
+        assert human_request.get("tools")
+        assert not bot_tools
+        assert store.sessions.get("s-block").system_prompt == human_request["messages"][0]["content"]
     finally:
         store.close()
 
