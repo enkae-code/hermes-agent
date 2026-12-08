@@ -741,8 +741,8 @@ class SessionAuthority:
 
     async def _cancel_pre_isolation_rows(self, rows):
         """Cancel queued bot rows a pre-isolation process admitted on the route it shared with humans:
-        they never replay into that session. Nothing in this process can observe them (this process
-        never admits that route for a bot), so a committed cancel plus its media is the whole
+        they never replay into that session. This process keys bots apart, so it never admits a bot on
+        that route and nothing here observes these rows: a committed cancel plus its media is the whole
         settlement, and it needs no live session (a bot-only session has none to recover)."""
         from gateway.session_runtime_workers import tracked_write
         from gateway.session_ingress_media import release_admission_media

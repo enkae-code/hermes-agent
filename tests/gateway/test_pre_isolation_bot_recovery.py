@@ -10,7 +10,7 @@ import dataclasses
 import pytest
 
 
-async def _old_process_then_recover(tmp_path, monkeypatch, *, with_human):
+async def _old_process_then_recover(tmp_path, monkeypatch, *, with_human, pre_isolation=True, adapter_up=True):
     from gateway.config import GatewayConfig, Platform, PlatformConfig
     from gateway.platforms.base import SendResult
     from gateway.platforms.event import MessageEvent
@@ -41,8 +41,9 @@ async def _old_process_then_recover(tmp_path, monkeypatch, *, with_human):
     store = runner.session_store
     current_key = store._generate_session_key
     # The old process: a bot got the same key as a human in the same place.
-    monkeypatch.setattr(store, '_generate_session_key',
-                        lambda source: current_key(dataclasses.replace(source, is_bot=False)))
+    if pre_isolation:
+        monkeypatch.setattr(store, '_generate_session_key',
+                            lambda source: current_key(dataclasses.replace(source, is_bot=False)))
     human = adapter.build_source(chat_id='-100', chat_type='group', user_id='42')
     bot = adapter.build_source(chat_id='-100', chat_type='group', user_id='7')
     bot.is_bot = True  # set in place: build_source's transport link is not a dataclass field
@@ -61,6 +62,8 @@ async def _old_process_then_recover(tmp_path, monkeypatch, *, with_human):
     assert current_key(bot) != shared  # the precondition: this build keys bots apart
     monkeypatch.setattr(store, '_generate_session_key', current_key)  # the upgraded process
 
+    if not adapter_up:
+        runner.adapters = {}  # the platform has not reconnected yet at recovery
     recovered = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='new')
     scheduled = []
     recovered._schedule = lambda ref: scheduled.append(ref.session_id)
@@ -90,5 +93,18 @@ async def test_a_bot_only_pre_upgrade_queue_is_still_cancelled(tmp_path, monkeyp
         (bot_row,) = rows.values()
         assert (bot_row.status, bot_row.outcome) == ('terminal', 'cancelled'), outcome
         assert scheduled == []
+    finally:
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pre_isolation", [False, True])
+async def test_a_bot_row_whose_adapter_is_not_up_yet_stays_queued_for_the_next_recovery(tmp_path, monkeypatch, pre_isolation):
+    runner, outcome, scheduled, rows, sid = await _old_process_then_recover(
+        tmp_path, monkeypatch, with_human=False, pre_isolation=pre_isolation, adapter_up=False)
+    try:
+        (bot_row,) = rows.values()
+        assert bot_row.status == 'queued', outcome  # as on base: refused now, retried at reconnect
+        assert outcome[sid] != 'ready' and scheduled == []
     finally:
         runner.session_store.close_all_db_handles()
