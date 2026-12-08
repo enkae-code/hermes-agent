@@ -12,6 +12,7 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
     from gateway import session_execution
 
     built = []
+    evicted = []
 
     def construct(**kwargs):
         agent = SimpleNamespace(**kwargs)
@@ -49,6 +50,12 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
         def _idle_compact_after_for_source(self, source, user_config):
             return 0
 
+        def _spawn_release_thread(self, fn, args, name, **kwargs):
+            evicted.extend(args)
+
+        def _release_evicted_agent_soft(self, agent):
+            pass
+
     runner = Runner()
     agents = []
     for is_bot in (False, True, False):
@@ -67,8 +74,11 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
         agents.append(agent)
 
     human, bot, human_again = agents
-    assert bot is not human
-    assert human_again is human
+    # One key, alternating actors: each switch evicts and rebuilds, so no actor ever runs on the
+    # other's agent (a bot turn costs the human a cold agent, never their capabilities).
+    assert bot is not human and human_again is not bot
+    assert evicted == [human, bot]
+    assert human_again.enabled_toolsets == ["web"] and getattr(human_again, "bot_turn", False) is False
     assert human.enabled_toolsets == ["web"]
     assert bot.enabled_toolsets == []
     assert bot.bot_turn is True

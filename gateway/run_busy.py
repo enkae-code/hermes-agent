@@ -527,7 +527,7 @@ class GatewayBusySessionMixin:
             and getattr(existing, "inherit_channel_pin", False) == getattr(event, "inherit_channel_pin", False)
             and getattr(existing, "allow_gateway_control", True)
             == getattr(event, "allow_gateway_control", True)
-            and getattr(existing.source, "is_bot", False) == getattr(event.source, "is_bot", False)
+            and (getattr(existing.source, "is_bot", False) is True) == (getattr(event.source, "is_bot", False) is True)
             and all(
                 (getattr(existing, "metadata", None) or {}).get(key)
                 == (getattr(event, "metadata", None) or {}).get(key)
