@@ -48,12 +48,30 @@ async def _inject(route, source, tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["explicit", "priority", "normal", "redirect", "priority_redirect"])
-async def test_mid_turn_message_in_a_shared_chat_names_its_sender(route, tmp_path, monkeypatch):
+async def test_bot_message_is_not_steered_or_redirected(route, tmp_path, monkeypatch):
     bot = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
-                        user_name="Ticket\nBot", is_bot=True)
-    payload = await _inject(route, bot, tmp_path, monkeypatch)
-    assert payload.endswith("\n\n[Ticket Bot | Slack user <@U2>] check the logs"), payload
-    assert json.loads(payload.splitlines()[1])["from_bot"] is True
+                        user_name="Ticket Bot", is_bot=True)
+    assert await _inject(route, bot, tmp_path, monkeypatch) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["interrupt", "steer"])
+async def test_bot_busy_mode_queues_instead_of_steering_or_redirecting(mode, tmp_path, monkeypatch):
+    bot = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
+                        user_name="Ticket Bot", is_bot=True)
+    runner = GatewayRunner(config=GatewayConfig(group_sessions_per_user=False))
+    runner._busy_input_mode = mode
+    assert runner._effective_busy_input_mode(bot) == "queue"
+    payload = await _inject("redirect" if mode == "interrupt" else "normal", bot, tmp_path, monkeypatch)
+    assert payload is None
+
+
+@pytest.mark.asyncio
+async def test_human_busy_mode_still_steers(tmp_path, monkeypatch):
+    human = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="group", user_id="U2",
+                          user_name="Ana")
+    payload = await _inject("normal", human, tmp_path, monkeypatch)
+    assert payload and payload.endswith("check the logs")
 
 
 @pytest.mark.asyncio

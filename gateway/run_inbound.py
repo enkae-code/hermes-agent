@@ -648,10 +648,15 @@ class GatewayInboundMixin(
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
             return True, retired  # renamed: answered mid-run, never queued as the next turn
         if _cmd_def_inner:
-            # /status and /context are intentionally pre-gate so users always see session state.
-            if _cmd_def_inner.name == "status":
-                return True, await self._handle_status_command(event)
-            if _cmd_def_inner.name == "context":
+            # /status and /context are intentionally pre-gate for humans; bots must pass the floor.
+            if _cmd_def_inner.name in ("status", "context"):
+                if getattr(source, "is_bot", False) is True:
+                    _denied = await self._slash_access_reply(
+                        source, _cmd_def_inner.name, event.get_command_args() or "")
+                    if _denied is not None:
+                        return True, _denied
+                if _cmd_def_inner.name == "status":
+                    return True, await self._handle_status_command(event)
                 return True, await self._handle_context_command(event)
             # Slash access control mirrors the cold-path gate so non-admins can't bypass gating
             # just because an agent is busy. /help and /whoami are the always-allowed floor.
@@ -768,6 +773,9 @@ class GatewayInboundMixin(
 
     def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:
         """Steer mode: inject text mid-run via ``agent.steer()``, else fall back to queue semantics."""
+        if getattr(event.source, "is_bot", False) is True:
+            self._queue_or_replace_pending_event(_quick_key, event)
+            return
         steer_text = (event.text or "").strip()
         steered = False
         if self._hm_text_only(event) and steer_text and hasattr(running_agent, "steer"):
@@ -786,6 +794,9 @@ class GatewayInboundMixin(
         self, event: MessageEvent, source: SessionSource, running_agent: Any, _quick_key: str
     ) -> None:
         """Interrupt path: redirect text-only corrections when supported, else ``agent.interrupt()``."""
+        if getattr(event.source, "is_bot", False) is True:
+            self._queue_or_replace_pending_event(_quick_key, event)
+            return
         # Text-only corrections redirect the live turn (preserving displayed context) when the
         # runtime supports it; media/voice and older runtimes use the interrupt path below.
         _can_redirect = getattr(running_agent, "_supports_active_turn_redirect", False) is True
@@ -862,7 +873,10 @@ class GatewayInboundMixin(
                 from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
                 processes = chat_process_ids({_quick_key})  # no yield since the release: no later turn's
                 return stopped_reply("gateway.stop.force_stopped_pending", await stop_chat_processes(processes))
-            self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)  # picked up after start
+            if getattr(source, "is_bot", False) is True:
+                self._queue_or_replace_pending_event(_quick_key, event)
+            else:
+                self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)
             return pending_setup_busy_notice(self, _quick_key, source)
         if self._draining:
             queue_during_drain = self._queue_during_drain_enabled(effective_busy_input_mode)
@@ -1143,6 +1157,11 @@ class GatewayInboundMixin(
         """Rewrite ``/<bundle>`` / ``/<skill>`` invocations into the skill prompt on ``event.text``;
         returns a reply string when the command is disabled/unknown/failed, else None.
         resolve_skill_command_key() handles the Telegram underscore/hyphen round-trip (/claude_code)."""
+        if getattr(source, "is_bot", False) is True:
+            if command:
+                return t("gateway.unauthorized.admin_only", command=command,
+                         suffix=t("gateway.unauthorized.admin_only_none"))
+            return None
         if not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
             return None
         try:

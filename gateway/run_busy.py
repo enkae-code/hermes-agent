@@ -527,6 +527,7 @@ class GatewayBusySessionMixin:
             and getattr(existing, "inherit_channel_pin", False) == getattr(event, "inherit_channel_pin", False)
             and getattr(existing, "allow_gateway_control", True)
             == getattr(event, "allow_gateway_control", True)
+            and getattr(existing.source, "is_bot", False) == getattr(event.source, "is_bot", False)
             and all(
                 (getattr(existing, "metadata", None) or {}).get(key)
                 == (getattr(event, "metadata", None) or {}).get(key)
@@ -698,7 +699,7 @@ class GatewayBusySessionMixin:
             # they resolve the waiting thread, resume typing, AND return a localized confirmation string.
             # The busy-handler path does not auto-send that return, so we deliver it ourselves (mirroring
             # the draining-case send above).
-            if event.allow_gateway_control and has_blocking_approval(session_key):
+            if event.allow_gateway_control and getattr(event.source, "is_bot", False) is not True and has_blocking_approval(session_key):
                 _raw_text = (event.text or "").strip().lower()
                 _match = self._plaintext_approval_words().get(_raw_text)
                 if _match is not None:
@@ -1251,6 +1252,8 @@ class GatewayBusySessionMixin:
         return await queue_busy_moa(self, event, quick_key, source)
 
     async def _busy_steer_command(self, event: MessageEvent, quick_key: str, source):
+        if getattr(source, "is_bot", False) is True:
+            return await self._busy_queue_command(event, quick_key, source)
         # /steer lands BETWEEN tool-call iterations of the same run (appended to the last tool
         # result) — no interrupt, no new user turn, no role-alternation violation.
         from gateway.run import _AGENT_PENDING_SENTINEL

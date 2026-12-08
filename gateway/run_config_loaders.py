@@ -565,6 +565,8 @@ class GatewayConfigLoadersMixin:
 
     def _effective_busy_input_mode(self, source: SessionSource) -> str:
         """Resolve busy input mode from the routed profile startup snapshot."""
+        if getattr(source, "is_bot", False) is True:
+            return "queue"
         return self._effective_busy_mode(source, "_busy_input_mode")
 
     def _effective_busy_text_mode(self, source: SessionSource) -> str:
