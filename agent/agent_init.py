@@ -1784,7 +1784,7 @@ def _compressor_max_tokens(agent):
 
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
                           persistence=None):
-    _selected_engine = _select_context_engine(_agent_cfg)
+    _selected_engine = None if getattr(agent, "bot_turn", False) is True else _select_context_engine(_agent_cfg)
     if _selected_engine is not None:
         agent.context_compressor = _selected_engine
         # External engines own compaction policy — the host threshold (and its Codex

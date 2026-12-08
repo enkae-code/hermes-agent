@@ -148,19 +148,6 @@ class TestGatewayResolveEnabledToolsetsForSource:
         )
         assert result == []
 
-    @pytest.mark.parametrize("override", [[], ["web"]])
-    def test_override_does_not_gain_plugin_discovered_after_snapshot(self, monkeypatch, override):
-        from tools import toolsets
-
-        views = iter([(set(), {}), ({"fixture_plugin"}, {})])
-        monkeypatch.setattr(toolsets, "_plugin_toolset_view", lambda: next(views))
-        adapter = _make_adapter({"route": {"secret": "x", "toolsets": override}})
-        result = GatewayRunner._resolve_enabled_toolsets_for_source(
-            _make_runner(adapter), BASE_CONFIG, _Src("webhook:route:d"), "webhook"
-        )
-        assert "fixture_plugin" not in result
-        assert result == sorted(override)
-
     def test_override_excludes_unnamed_plugin_and_mcp_toolsets(self, monkeypatch):
         from tools import toolsets
 

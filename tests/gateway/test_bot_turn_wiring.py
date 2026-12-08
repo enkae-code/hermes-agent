@@ -1,6 +1,7 @@
 """Bot turns use a distinct, capability-free gateway agent configuration."""
 
 from types import SimpleNamespace
+import threading
 
 from gateway.run_agent_cache import GatewayAgentCacheMixin
 from gateway.session_execution import GatewaySessionAgentMixin
@@ -24,7 +25,7 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
 
     class Runner:
         _agent_cache = {}
-        _agent_cache_lock = None
+        _agent_cache_lock = threading.Lock()
         _prefill_messages = []
 
         def _skip_context_files(self, platform_key):
@@ -50,12 +51,12 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
 
     runner = Runner()
     agents = []
-    for is_bot in (False, True):
+    for is_bot in (False, True, False):
         source = SessionSource(
-            platform="webhook", chat_id=f"webhook:{is_bot}", user_id="user", is_bot=is_bot
+            platform="webhook", chat_id="webhook:shared", user_id="user", is_bot=is_bot
         )
         ctx = SimpleNamespace(
-            session_id=f"session-{is_bot}", session_key=f"key-{is_bot}", user_config={},
+            session_id="session-shared", session_key="key-shared", user_config={},
             enabled_toolsets=["web"], disabled_toolsets=[], _interrupt_depth=0,
             interim_assistant_messages_enabled=False, AIAgent=construct, source=source,
         )
@@ -65,10 +66,12 @@ def test_bot_and_human_turn_build_distinct_agents(monkeypatch):
         agent, _ = mixin._resolve_turn_agent({"model": "test", "runtime": {}}, "webhook", "prefill", 2, None, {})
         agents.append(agent)
 
-    human, bot = agents
-    assert human is not bot
+    human, bot, human_again = agents
+    assert bot is not human
+    assert human_again is human
     assert human.enabled_toolsets == ["web"]
     assert bot.enabled_toolsets == []
+    assert bot.bot_turn is True
     assert bot.prefill_messages == []
-    assert bot.skip_context_files and bot.skip_memory and bot.bot_turn
+    assert bot.skip_context_files and bot.skip_memory
     assert GatewayAgentCacheMixin._agent_config_signature("m", {}, [], "", skip_context_files=True, bot_turn=False) != GatewayAgentCacheMixin._agent_config_signature("m", {}, [], "", skip_context_files=True, bot_turn=True)
