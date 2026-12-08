@@ -325,11 +325,10 @@ def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
     ``freeResponseScopes`` <- ``free_response_channels``, ``allowOtherBots`` always False
     (the relay envelope has no actor type, so ``{PLATFORM}_ALLOW_BOTS`` cannot be honoured safely). Read from the platform's config
     block (``discord:``), falling back to the bridged top-level keys, then env.
-    ``platform`` defaults to the PRIMARY fronted platform. Returns None when relay
-    isn't configured or nothing is CONFIGURED to declare, so the connector's default
-    (mention-gated) applies. The condition is "require_mention is unset", NOT "falsy":
-    an EXPLICIT ``require_mention: false`` is a non-default choice that MUST be
-    declared or the connector would mention-gate an agent configured to free-respond.
+    ``platform`` defaults to the PRIMARY fronted platform. Returns None only when relay
+    isn't configured; otherwise always a policy, all-default when nothing is configured (unset
+    ``require_mention`` -> mention-gated, the connector's absent-row default), so every boot overwrites a
+    stale ``allowOtherBots:true`` row. An EXPLICIT ``require_mention: false`` declares ``requireAddress`` False.
     """
     if platform is None:
         platform, _bot_id = relay_platform_identity()
@@ -367,15 +366,12 @@ def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
 
     # Never asked over relay: the relay envelope carries no actor type, so an admitted bot would decode as a
     # human (SessionSource.is_bot False) and run with the owner's authority. Ask again once the wire marks bots.
+    # Always declared, even all-default (= the connector's absent-row default): the full replace overwrites any
+    # earlier allowOtherBots:true row an older gateway left behind.
     allow_other_bots = False
-    # Still declared when {PLATFORM}_ALLOW_BOTS is set: a full replace overwrites an earlier allowOtherBots:true row.
-    bots_configured = os.environ.get(f"{platform.upper()}_ALLOW_BOTS", "").lower().strip() in {"mentions", "all"}
-
-    if require_mention is None and not free_response and not bots_configured:
-        return None
     return {
         "platform": platform,
-        "requireAddress": bool(require_mention),
+        "requireAddress": True if require_mention is None else bool(require_mention),
         "freeResponseScopes": free_response,
         "allowOtherBots": allow_other_bots,
     }
@@ -772,7 +768,7 @@ def send_relay_policy() -> bool:
     delivery, so the SAME mention-gating / free-response / allow-bots behavior the
     agent applies directly also governs relay delivery, and excluded traffic never
     wakes a scaled-to-zero agent. Re-declared every boot (idempotent full replace); a
-    platform with nothing non-default is skipped; one failed POST doesn't block the
+    platform with nothing configured still declares the default (stale-row overwrite); one failed POST doesn't block the
     others. NEVER raises / blocks boot: relevance is an optimization layered on the
     authorization gate, so a failure just leaves the connector's prior policy.
     Returns True iff the connector accepted at least one policy (HTTP 200)."""

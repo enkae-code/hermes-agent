@@ -1,12 +1,15 @@
 """A bot turn never reaches an external-process (ACP) runtime: its CLI's own tools and fs callbacks act on the
 owner's host. Vetoed before turn-start compaction (primary and auxiliary routes) and refused at route binding
-(fallback, voice route)."""
+(fallback, voice route). The authority is the spawn itself: under ``bot_actor`` no route (fallback chains, MoA,
+plugin task defaults, gateway vision) can start an ACP CLI or the Codex app-server."""
 
+import contextvars
 from types import SimpleNamespace
 
 import pytest
 
-from agent import route_binding
+from agent import conversation_loop, route_binding
+from agent.actor_scope import bot_actor
 from tests.agent.test_turn_context import _build, _FakeAgent
 
 
@@ -49,3 +52,41 @@ def test_bot_never_binds_an_external_runtime_route(monkeypatch):
     assert route_binding.bind_route_entry(SimpleNamespace(bot_turn=True), entry, "fake-acp", "m") is None
     with pytest.raises(Resolved):  # a human still resolves the route
         route_binding.bind_route_entry(SimpleNamespace(bot_turn=False), entry, "fake-acp", "m")
+
+
+class _Stop(Exception):
+    pass
+
+
+def _in_bot_scope(fn):
+    def run():
+        bot_actor.set(True)
+        return fn()
+    return contextvars.copy_context().run(run)
+
+
+def test_no_route_can_spawn_an_external_runtime_inside_a_bot_turn(monkeypatch, tmp_path):
+    from agent.acp_client import ACPClient
+    from agent.transports.codex_app_server import CodexAppServerClient
+
+    monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: (_ for _ in ()).throw(_Stop("spawned")))
+    acp = ACPClient(command="some-acp-cli", args=["--acp"], acp_cwd=str(tmp_path))
+    monkeypatch.setattr("agent.acp_client._acp_supported", lambda *a: True)
+    with pytest.raises(PermissionError):
+        _in_bot_scope(acp._spawn)
+    with pytest.raises(PermissionError):
+        _in_bot_scope(lambda: CodexAppServerClient(codex_bin="codex"))
+    with pytest.raises(_Stop):  # outside a bot turn both still spawn
+        acp._spawn()
+    with pytest.raises(_Stop):
+        CodexAppServerClient(codex_bin="codex")
+
+
+@pytest.mark.parametrize("bot_turn", [True, False])
+def test_bot_text_never_decodes_into_moa_routing(monkeypatch, bot_turn):
+    decoded = []
+    monkeypatch.setattr(conversation_loop, "_decode_inline_moa_turn", lambda m, p: decoded.append(m) or (m, None, p))
+    monkeypatch.setattr(conversation_loop, "begin_fast_mode_turn", lambda *a: (_ for _ in ()).throw(_Stop()))
+    with pytest.raises(_Stop):
+        conversation_loop._run_conversation_turn(SimpleNamespace(bot_turn=bot_turn), "moa-encoded text")
+    assert decoded == ([] if bot_turn else ["moa-encoded text"])

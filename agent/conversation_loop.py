@@ -1684,7 +1684,7 @@ def _run_conversation_turn(
     ``persist_user_display_*``:
     display-only event rendering; the model still receives the message unchanged.
     ``prelude``: scripted tool calls played before the first model call (``agent/turn_scripted_prelude.py``)."""
-    if moa_config is None:
+    if moa_config is None and getattr(agent, "bot_turn", False) is not True:  # bot text never selects routes
         user_message, moa_config, persist_user_message = _decode_inline_moa_turn(
             user_message, persist_user_message
         )

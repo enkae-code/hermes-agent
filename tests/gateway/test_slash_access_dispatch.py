@@ -669,3 +669,15 @@ def test_every_folded_hint_names_a_live_hint_alternative():
             assert alternative in cmd.args_hint, (cmd.name, alternative)
             assert alternative not in parent_only, (cmd.name, alternative)
         assert "||" not in parent_only.replace(" ", "") and _hint_for(cmd, None) == cmd.args_hint
+
+
+@pytest.mark.asyncio
+async def test_a_hook_rewrite_of_an_allowed_bot_command_is_reauthorized():
+    runner = _make_runner()
+    bot = _make_source(user_id="bot")
+    bot.is_bot = True
+    runner._hm_command_hooks = AsyncMock(return_value=(False, None, "status"))  # /help rewritten to /status
+    handled, result, _cmd, canonical = await runner._hm_resolve_command(_make_event("/help", bot), bot, "k")
+    assert handled and result and canonical == "status"
+    human = _make_source(user_id="human")
+    assert (await runner._hm_resolve_command(_make_event("/help", human), human, "k"))[0] is False

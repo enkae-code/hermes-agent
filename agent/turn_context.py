@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from agent.actor_scope import bot_actor
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
@@ -912,8 +913,9 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
 def _bot_reaches_external_runtime(agent: Any) -> bool:
     """True when this bot turn could reach an external-process (ACP) CLI, whose own tools and fs callbacks act on
     the owner's host: the primary, or any auxiliary task route (compression, titles, vision; "auto" follows the
-    primary). Vetoed as a ``pre_llm_call`` block so turn-start compaction never runs. Fallback entries are refused
-    one by one at route binding instead, so an ACP fallback does not refuse the whole turn."""
+    primary). Vetoed as a ``pre_llm_call`` block so the turn ends with a clear reply before compaction. Not the
+    authority: ``ACPClient._spawn`` and the Codex app-server refuse to start under ``bot_actor`` on every route
+    (fallback chains, plugin task defaults, MoA, gateway vision); route binding skips ACP fallbacks."""
     from agent.auxiliary_task_config import _get_auxiliary_task_config
     from hermes_cli.config import load_config_readonly
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
@@ -1265,6 +1267,7 @@ def build_turn_context(
     # client-managed history, which then trips the "stored system prompt is null; rebuilding from scratch"
     # warning and a needless first-turn prefix cache miss. (Issue #45499.)
     set_session_context(agent.session_id)
+    bot_actor.set(getattr(agent, "bot_turn", False) is True)  # every thread/aux call this turn spawns inherits it
     set_current_write_origin(getattr(agent, "_memory_write_origin", "assistant_tool"))
     from tools.skill_provenance import set_review_attended
     set_review_attended(getattr(agent, "_review_attended", False))

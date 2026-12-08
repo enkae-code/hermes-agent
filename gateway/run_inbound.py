@@ -957,6 +957,8 @@ class GatewayInboundMixin(
         if new_command is not None:
             command = new_command
             _cmd_def, canonical = _canon(command)
+            if (_denied := await self._slash_access_reply(source, canonical or command, event.get_command_args() or "")):
+                return True, _denied, command, canonical  # a hook rewrite is re-authorized as the final command
         if is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical

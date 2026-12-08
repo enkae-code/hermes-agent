@@ -165,3 +165,44 @@ def test_bot_turn_never_starts_a_codex_app_server_session(monkeypatch):
     assert result["completed"] is False and result["error"]
     with pytest.raises(Started):  # a human on the same route still starts Codex
         run(False)
+
+
+def test_gateway_binds_the_bot_actor_before_any_preprocessing_and_clears_it():
+    import contextvars
+    from types import SimpleNamespace
+
+    from agent.actor_scope import bot_actor
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner.adapters = {}
+
+    def bound(is_bot):
+        def run():
+            source = SessionSource(platform=Platform.DISCORD, chat_id="c1", chat_type="dm", user_id="u", is_bot=is_bot)
+            context = SimpleNamespace(source=source, actor_user_id=None, actor_user_name=None, turn_event=None,
+                                      session_key="k", session_id="s")
+            tokens = runner._set_session_env(context)
+            seen = bot_actor.get()
+            runner._clear_session_env(tokens)
+            return seen, bot_actor.get()
+        return contextvars.copy_context().run(run)
+
+    assert bound(True) == (True, False)
+    assert bound(False) == (False, False)
+
+
+@pytest.mark.asyncio
+async def test_a_bot_never_consumes_the_owner_first_contact_offer(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from gateway.run import GatewayRunner
+
+    store = MagicMock()
+    store.has_any_sessions.side_effect = AssertionError("first-contact checked for a bot")
+    monkeypatch.setattr(GatewayRunner, "async_session_store", property(lambda self: store))
+    runner = object.__new__(GatewayRunner)
+    notes = []
+    bot = SessionSource(platform=Platform.DISCORD, chat_id="c1", chat_type="dm", user_id="b", is_bot=True)
+    await runner._hmwa_first_contact_notes(bot, [], notes)
+    assert notes == []

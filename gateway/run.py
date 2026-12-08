@@ -3763,7 +3763,7 @@ class GatewayRunner(
             # (and a command it yields to the background) must still see its own session.
             session_id=context.session_id or "",
             message_id=str(source.message_id) if source.message_id else "",
-            profile=getattr(source, "profile", "") or "",
+            profile=getattr(source, "profile", "") or "", bot=getattr(context.source, "is_bot", False) is True,
             async_delivery=_async_delivery, cron_session="", session_history_delivery=_history_delivery)
 
     def _clear_session_env(self, tokens: list) -> None:

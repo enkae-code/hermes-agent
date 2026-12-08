@@ -17,6 +17,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from agent.actor_scope import bot_actor
 from agent.deadline import kill_process_tree
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from terminal_backends.local import hermes_subprocess_env
@@ -143,6 +144,8 @@ class CodexAppServerClient:
         # See #56747.
         from hermes_cli._subprocess_compat import windows_hide_flags
 
+        if bot_actor.get():  # codex's native tools act on the owner's host
+            raise PermissionError("the Codex app-server never runs for a bot turn")
         self._proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),

@@ -747,13 +747,13 @@ Body (`gateway/relay/__init__.py` `relay_relevance_policy()` → `send_relay_pol
 | `platform` | string | the fronted platform (`relay_platform_identity`) | which platform this policy applies to. |
 | `requireAddress` | bool | `require_mention` | a non-owner message must @mention / reply-to the bot to be relevant. |
 | `freeResponseScopes` | string[] | `free_response_channels` | scope (channel) ids where `requireAddress` is waived. Same scope vocabulary as §7.1's scope grants. |
-| `allowOtherBots` | bool | `{PLATFORM}_ALLOW_BOTS ∈ {mentions, all}` | admit bot-authored messages (default off). |
+| `allowOtherBots` | bool | always `false` | admit bot-authored messages. Never requested: the relay envelope carries no actor type, so an admitted bot would act as a human. |
 
 Auth is the per-gateway upgrade token (§6.1), so the connector attaches the
 policy to the authenticated instance. The gateway is the **source of truth** and
 re-declares **every boot** (a full replace, mirroring the `routeKeys` upsert at
-provision — self-healing). When the projected policy is all-default the gateway
-sends nothing (the connector's absent-row default already matches). The POST is
+provision — self-healing). An all-default policy is still sent, so a
+stale row from an earlier boot (e.g. one that admitted bots) is always overwritten. The POST is
 **fail-soft**: a failure logs and boot proceeds — relevance is an optimization
 layered on the authorization gate (§7.1), never a boot dependency. There is **no
 new gateway inbound surface** and **no new credential** — it reuses the
