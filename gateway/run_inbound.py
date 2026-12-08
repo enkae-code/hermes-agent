@@ -1226,6 +1226,8 @@ class GatewayInboundMixin(
         from gateway.session_ingress import executing_admission
         if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
             return None
+        if getattr(source, "is_bot", False) is True:  # a bot never answers a prompt Hermes asked a person
+            return None
         _reply = self._hm_update_prompt_reply(event, _quick_key)
         if _reply is None:
             _reply = await self._hm_clarify_reply(event, source, _quick_key)

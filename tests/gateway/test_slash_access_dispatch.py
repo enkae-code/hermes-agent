@@ -192,6 +192,36 @@ def test_bot_slash_access_floor_applies_without_admin_gating():
     for command in ("help", "whoami"):
         assert runner._check_slash_access(bot, command) is None
     assert runner._check_slash_access(human, "btw") is None
+    for command in ("approve", "deny", "status", "context"):
+        assert runner._check_slash_access(bot, command) is not None
+
+
+@pytest.mark.asyncio
+async def test_bot_cannot_answer_a_pending_prompt_or_approval(monkeypatch):
+    runner = _make_runner()
+    bot = _make_source(user_id="bot")
+    bot.is_bot = True
+    human = _make_source(user_id="human")
+    runner._hm_update_prompt_reply = MagicMock(return_value="answered")
+    assert await runner._hm_pending_reply_intercepts(_make_event("yes", bot), bot, "k") is None
+    runner._hm_update_prompt_reply.assert_not_called()
+    assert await runner._hm_pending_reply_intercepts(_make_event("yes", human), human, "k") == "answered"
+
+    monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _key: True)
+    runner._handle_approve_command = AsyncMock(return_value="ok")
+    runner._handle_deny_command = AsyncMock(return_value="ok")
+    assert await runner._route_plaintext_approval_while_busy(_make_event("yes", bot), "k") is False
+    runner._handle_approve_command.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bot_skill_slash_is_denied_before_any_rewrite():
+    runner = _make_runner()
+    bot = _make_source(user_id="bot")
+    bot.is_bot = True
+    event = _make_event("/some-skill do it", bot)
+    assert runner._hm_skill_slash_rewrite(event, bot, "k", "some-skill") is not None
+    assert event.text == "/some-skill do it"
 
 
 @pytest.mark.asyncio
