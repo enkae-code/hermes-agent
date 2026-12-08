@@ -483,3 +483,58 @@ def test_a_bot_turn_never_follows_or_writes_a_telegram_topic_binding(monkeypatch
 
     # Every binding read (turn setup heal) and write (/new, /resume, rename) gates on this predicate.
     assert runner._is_telegram_topic_lane(source) is (not is_bot)
+
+
+@pytest.mark.parametrize("target_is_bot", [True, False])
+def test_a_resume_never_joins_a_human_route_and_a_bot_route_on_one_transcript(tmp_path, monkeypatch, target_is_bot):
+    from unittest.mock import patch
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with patch("gateway.session.SessionStore._ensure_loaded"):
+        store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    store._loaded = True
+    human = SessionSource(platform=Platform.MATRIX, chat_id="!r:x", chat_type="group", user_id="@u:x")
+    bot = SessionSource(platform=Platform.MATRIX, chat_id="!r:x", chat_type="group", user_id="@u:x", is_bot=True)
+    db = storage_handle(tmp_path)
+    target_key = store._generate_session_key(bot if target_is_bot else
+                                             SessionSource(platform=Platform.MATRIX, chat_id="!r:x", chat_type="group", user_id="@o:x"))
+    seed_session(db, "sid_target", "matrix", session_key=target_key, user_id="@u:x", chat_id="!r:x", chat_type="group")
+    seed_messages(db, "sid_target", {"role": "user", "content": "earlier turn"})
+    human_key = store._generate_session_key(human)
+    current = store.get_or_create_session(human).session_id
+
+    switched = store.switch_session(human_key, "sid_target")  # Matrix /resume authorizes by room and thread
+
+    assert (switched is None) is target_is_bot
+    assert store.get_or_create_session(human).session_id == (current if target_is_bot else "sid_target")
+    # The reverse direction is refused too: a bot route never repoints onto a human transcript.
+    store.get_or_create_session(bot)
+    assert store.switch_session(store._generate_session_key(bot), current) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_a_bot_root_dm_never_recovers_into_or_opens_a_telegram_topic(monkeypatch, is_bot):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    for name in ("_is_telegram_dm", "_telegram_topic_mode_enabled", "_telegram_dm_topic_auto_transfer_configured",
+                 "_is_telegram_topic_root_lobby"):
+        monkeypatch.setattr(runner, name, lambda source: True, raising=False)
+    monkeypatch.setattr(runner, "_telegram_topic_profile_name", lambda source: None, raising=False)
+    binding = SimpleNamespace(user_id="42", thread_id="9")
+    db = SimpleNamespace(routing=SimpleNamespace(list_topic_bindings_for_chat=lambda **kw: [binding]))
+    monkeypatch.setattr(runner, "_sync_session_db", lambda: db, raising=False)
+    adapter = SimpleNamespace(_create_dm_topic=AsyncMock(return_value=77))
+    monkeypatch.setattr(runner, "_delivery_adapter_for", lambda source: adapter, raising=False)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", user_id="42", is_bot=is_bot)
+
+    assert runner._recover_telegram_lobby_thread_id(source) == (None if is_bot else "9")
+    assert await runner._transfer_telegram_root_dm(source) == (None if is_bot else ("77", True))
+    assert adapter._create_dm_topic.await_count == (0 if is_bot else 1)  # no platform side effect for a bot

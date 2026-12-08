@@ -1300,6 +1300,20 @@ class SessionStore(
         self._announce_route(session_key, new_entry)
         return new_entry
 
+    def _crosses_actor_class(self, session_key: str, session_id: str) -> bool:
+        """True when *session_id* belongs to the other actor class than *session_key*: a bot route
+        (key ends ":~bot", ``build_session_key``) and a human route never share a transcript. The
+        class is read from every live route on the session and from its stored row key."""
+        bot = session_key.endswith(":~bot")
+        with self._lock:
+            if any(key.endswith(":~bot") != bot for key, entry in self._entries.items()
+                   if entry.session_id == session_id):
+                return True
+        store = self._persistence_for_key(session_key)
+        record = store.sessions.get(session_id) if store is not None else None
+        stored_key = (record.session_key or "") if record is not None else ""
+        return bool(stored_key) and stored_key.endswith(":~bot") != bot
+
     def _replace_route_locked(self, session_key, old_entry, session_id, now, **fields) -> SessionEntry:
         """Publish a fresh entry (inheriting origin/platform/chat_type) and save. Lock held."""
         new_entry = SessionEntry(
@@ -1436,7 +1450,14 @@ class SessionStore(
         across an await (async-delegation re-pin) cannot overwrite a concurrent /new or /resume.
         Prompt pins follow non-boundary repoints by default; /resume opts out explicitly because it
         starts a different conversation on the same routing key.
+
+        A repoint across actor classes (a bot route onto a human transcript or the reverse) is refused
+        (``None``): every repoint (/resume, handoff, branch, topic heal) passes here.
         """
+        if self._crosses_actor_class(session_key, target_session_id):
+            logger.warning("Session switch for %s refused: %s belongs to the other actor class (bot/human)",
+                           session_key, target_session_id)
+            return None
         with self._lock:
             old_entry = self._entry_locked(session_key)
             refused = old_entry is None or (

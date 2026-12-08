@@ -340,7 +340,8 @@ class GatewayTopicThreadsMixin:
         user's most-recent bound topic. Never rewrite a non-lobby, unbound thread id: a brand-new DM
         topic is also "unknown" until its first message is recorded. None = leave the source alone."""
         if (
-            not self._is_telegram_dm(source) or not source.chat_id or not source.user_id
+            getattr(source, "is_bot", False) is True  # topic bindings are the human conversation's
+            or not self._is_telegram_dm(source) or not source.chat_id or not source.user_id
             or not self._telegram_topic_mode_enabled(source)
         ):
             return None
@@ -381,7 +382,8 @@ class GatewayTopicThreadsMixin:
         creating it failed, so the message falls back to lobby recovery (the last bound topic).
         ``None``: not applicable (key off, not a topic-mode root DM) or nothing to recover to.
         """
-        if (not source.chat_id or not self._telegram_dm_topic_auto_transfer_configured(source)
+        if (getattr(source, "is_bot", False) is True  # a bot never opens a topic nor joins the human's
+                or not source.chat_id or not self._telegram_dm_topic_auto_transfer_configured(source)
                 or not await asyncio.to_thread(self._is_telegram_topic_root_lobby, source)):
             return None
         adapter = self._delivery_adapter_for(source)
