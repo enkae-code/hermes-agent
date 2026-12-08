@@ -313,6 +313,17 @@ def test_a_rebuilt_transport_rearms_and_an_acknowledgement_for_the_old_binding_i
     assert urls[-1] == "https://connector-b.example/relay/policy"  # the rebind declared to the new binding
 
 
+def test_building_the_transport_the_boot_declaration_was_for_keeps_it_confirmed(monkeypatch):
+    _arm(monkeypatch)
+    posts = []
+    monkeypatch.setattr(relay, "_post_policy", lambda **kw: posts.append(kw) or 200)
+    monkeypatch.setattr("gateway.relay.auth.make_upgrade_token", _token)
+    assert relay.send_relay_policy() is True
+    relay._bind_live_transport((relay.relay_url(), *relay.relay_connection_auth()))
+    assert relay.relay_bot_deny_unconfirmed("discord") is False
+    assert len(posts) == 1
+
+
 def test_credentials_obtained_after_boot_declare_to_the_registered_connector(monkeypatch):
     # Boot without credentials: the socket dials unauthenticated and the declaration can't be sent. Credentials
     # supplied later (operator config or provisioning) must let the next retry declare, to the same connector.

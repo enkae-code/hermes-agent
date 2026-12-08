@@ -756,11 +756,13 @@ provision — self-healing). An all-default policy is still sent, so a
 stale row from an earlier boot (e.g. one that admitted bots) is always overwritten. Until this process has a direct
 `200` (redirects are not followed) from the connector and instance its live socket was built with, relayed deliveries
 on that platform are refused, since a stale row (from an earlier build, a rollback, or another connector) could still
-admit bots that would decode as humans. Refused deliveries are dropped, not held for later: one that arrived before
+admit bots that would decode as humans. The refusal is decided when the frame is received, before any processing, and
+refused deliveries are ACKed and dropped, not held for later: one that arrived before
 the acknowledgement may already have passed the stale row, and the envelope cannot say whether its sender was a bot.
 The declaration is retried in the background against the live binding (5s, 15s, 60s, then every 5 min); rebuilding the
 transport for a different connector or instance refuses again until that binding acknowledges, and an acknowledgement
-from a superseded binding is ignored. With an explicit platform list, deliveries for a platform outside it are refused. The POST never blocks boot: a failure
+from a superseded binding is ignored. A redirected WebSocket upgrade is refused rather than followed, so the socket is
+always on the connector the policy was declared to. With an explicit platform list, deliveries for a platform outside it are refused. The POST never blocks boot: a failure
 logs and boot proceeds — relevance is an optimization
 layered on the authorization gate (§7.1), never a boot dependency. There is **no
 new gateway inbound surface** and **no new credential** — it reuses the

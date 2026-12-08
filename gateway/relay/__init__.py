@@ -793,16 +793,20 @@ def relay_bot_deny_unconfirmed(platform: str) -> bool:
 
 
 _policy_lock = threading.Lock()
+# Guards _live_binding against the deny set: a rebind's re-arm and a declaration's "still this binding? then clear"
+# must not interleave, or an old connector's 200 clears a platform the rebind just re-armed. Never held across I/O.
+_binding_lock = threading.Lock()
 
 
 def _bind_live_transport(binding: tuple) -> None:
     """The adapter factory built a transport for ``binding``: if it differs from the last one, every declarable
     platform is refused again until the new binding acknowledges, and a declaration to it starts now."""
     global _live_binding
-    if binding == _live_binding:
-        return
-    _live_binding = binding
-    _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities() if relay_relevance_policy(p) is not None)
+    with _binding_lock:
+        if binding == _live_binding:
+            return
+        _live_binding = binding
+        _BOT_DENY_UNCONFIRMED.update(p for p, _ in relay_platform_identities() if relay_relevance_policy(p) is not None)
     declare = threading.Timer(0, contextvars.copy_context().run, (send_relay_policy,))
     declare.daemon = True
     declare.start()
@@ -823,10 +827,11 @@ def _declare_relay_policy(_attempt: int = 0) -> bool:
     others. NEVER raises / blocks boot. Until a platform's declaration is acknowledged, relayed deliveries for it are
     refused (``_BOT_DENY_UNCONFIRMED``) and the declaration is retried in the background.
     Returns True iff the connector accepted at least one policy (HTTP 200)."""
-    global _policy_retry
-    binding = _live_binding
-    if binding is None:  # no transport built yet: the configured one is what the factory will build
-        binding = (relay_url(), *relay_connection_auth())
+    global _policy_retry, _live_binding
+    with _binding_lock:
+        if _live_binding is None:  # the boot declaration precedes the transport: bind to what the factory will build,
+            _live_binding = (relay_url(), *relay_connection_auth())  # so building it with this tuple doesn't re-arm
+        binding = _live_binding
     dial_url, gateway_id, secret = binding
     if not (gateway_id and secret):  # an unauthenticated socket: credentials obtained since are for this connector
         gateway_id, secret = relay_connection_auth()
@@ -868,11 +873,14 @@ def _declare_relay_policy(_attempt: int = 0) -> bool:
                 "relay policy declaration failed for platform=%s (%s); continuing", platform, exc, exc_info=True
             )
             continue
-        if status == 200 and _live_binding not in (None, binding):
+        with _binding_lock:
+            current = status == 200 and _live_binding == binding
+            if current:
+                _BOT_DENY_UNCONFIRMED.discard(platform)
+        if status == 200 and not current:
             logger.info("relay policy acknowledged by a superseded connector binding (platform=%s); ignored", platform)
         elif status == 200:
             any_declared = True
-            _BOT_DENY_UNCONFIRMED.discard(platform)
             logger.info(
                 "relay policy declared (platform=%s require_address=%s free_scopes=%d allow_bots=%s)",
                 policy.get("platform"),

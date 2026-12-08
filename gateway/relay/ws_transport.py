@@ -498,7 +498,11 @@ class WebSocketRelayTransport:
         kwargs: dict[str, Any] = {"ping_interval": 30, "ping_timeout": 60, "happy_eyeballs_delay": 0.25}
         if headers:
             kwargs["additional_headers"] = headers
-        self._ws = await websockets.connect(self._url, **kwargs)  # type: ignore[union-attr]
+        connecting = websockets.connect(self._url, **kwargs)  # type: ignore[union-attr]
+        if hasattr(connecting, "process_redirect"):
+            # A redirected upgrade lands on a connector the no-bots policy was never declared to: refuse it.
+            connecting.process_redirect = lambda exc: exc
+        self._ws = await connecting
         if self._auth_retry_pending:
             # The upgrade was ACCEPTED, so this connection's freshly minted token
             # reached an auth outcome: it is the fresh-token retry generation. A
@@ -1071,6 +1075,14 @@ class WebSocketRelayTransport:
             return
         from gateway.session_ingress_context import relay_callback
         event = _event_from_wire(frame.get("event", {}))
+        from gateway.relay import relay_bot_deny_unconfirmed
+        if relay_bot_deny_unconfirmed(event.source.platform.value):
+            # Decided at receipt, before any await: a frame that arrived before the no-bots policy was acknowledged may
+            # have passed a stale permissive row, and a later acknowledgement must not admit it. ACKed and dropped.
+            logger.warning("relay inbound refused: platform=%s policy not yet acknowledged", event.source.platform.value)
+            if frame.get("bufferId"):
+                await self._send_inbound_ack(str(frame["bufferId"]))
+            return
         try:
             with relay_callback(self, event):
                 admitting = await self._inbound(event)
