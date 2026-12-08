@@ -779,10 +779,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def relay_bot_deny_unconfirmed(platform: str) -> bool:
-    return platform in _BOT_DENY_UNCONFIRMED
+    """True when a relayed delivery on ``platform`` must be refused: its no-bots declaration is unconfirmed, or the
+    gateway fronts an explicit platform list and ``platform`` is not on it (never declared this boot, so a stale
+    allow-bots row for it could never be overwritten)."""
+    fronted = relay_fronted_platforms()
+    return platform in _BOT_DENY_UNCONFIRMED or bool(fronted and platform not in fronted)
+
+
+_policy_lock = threading.Lock()
 
 
 def send_relay_policy(_attempt: int = 0) -> bool:
+    with _policy_lock:  # the boot call, retry_self_provision and the retry timer must not interleave
+        return _declare_relay_policy(_attempt)
+
+
+def _declare_relay_policy(_attempt: int = 0) -> bool:
     """Declare this gateway's relevance policy to the connector, per fronted platform,
     at boot AFTER the per-gateway secret is resolved. The connector enforces it on
     delivery, so the SAME mention-gating / free-response / allow-bots behavior the
@@ -819,7 +831,7 @@ def send_relay_policy(_attempt: int = 0) -> bool:
 
         token = make_upgrade_token(gateway_id, secret)
     except Exception as exc:
-        logger.warning("relay policy declaration failed to build token (%s); connector keeps prior policy", exc)
+        logger.warning("relay policy declaration failed to build token (%s); connector keeps prior policy", exc, exc_info=True)
         return False
 
     policy_url = _connector_url(dial_url, "/relay/policy")
@@ -830,7 +842,7 @@ def send_relay_policy(_attempt: int = 0) -> bool:
             status = _post_policy(policy_url=policy_url, token=token, policy=policy)
         except Exception as exc:
             logger.warning(
-                "relay policy declaration failed for platform=%s (%s); continuing", platform, exc
+                "relay policy declaration failed for platform=%s (%s); continuing", platform, exc, exc_info=True
             )
             continue
         if status == 200:
@@ -849,7 +861,7 @@ def send_relay_policy(_attempt: int = 0) -> bool:
                 platform,
                 status,
             )
-    if not _BOT_DENY_UNCONFIRMED.intersection(pending):
+    if not _BOT_DENY_UNCONFIRMED.intersection(declarable):
         _policy_retry.cancel()
     return any_declared
 

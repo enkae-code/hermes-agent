@@ -209,6 +209,50 @@ def test_generic_relay_identity_is_never_armed(monkeypatch):
     assert relay.relay_bot_deny_unconfirmed("relay") is False
 
 
+def test_relayed_delivery_for_an_undeclared_platform_is_refused(monkeypatch):
+    # Fronting an explicit list: a platform this boot never declared (e.g. dropped from the list after a build that
+    # sent allowOtherBots:true for it) is refused, as is an unknown name decoded as the generic "relay" platform.
+    _arm(monkeypatch)
+    monkeypatch.setattr(relay, "_post_policy", lambda **_kw: 200)
+    relay.send_relay_policy()
+    assert relay.relay_bot_deny_unconfirmed("discord") is False
+    assert relay.relay_bot_deny_unconfirmed("telegram") is True
+    assert relay.relay_bot_deny_unconfirmed("relay") is True
+
+
+def test_overlapping_declarations_never_cancel_a_retry_another_platform_still_needs(monkeypatch):
+    # A retry blocked mid-POST and a fresh attempt-0 declaration (retry_self_provision) must not interleave: the late
+    # finisher could cancel the only timer while a platform is still refused, leaving it refused until a restart.
+    import threading
+
+    _arm(monkeypatch)
+    monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "telegram,discord")
+    entered, release = threading.Event(), threading.Event()
+    replies = {"telegram": [200], "discord": [503]}
+
+    def _post(*, policy, **_kw):
+        if replies[policy["platform"]] == ["block"]:
+            replies[policy["platform"]] = []
+            entered.set()
+            release.wait(5)
+            return 200
+        return replies[policy["platform"]].pop(0) if replies[policy["platform"]] else 503
+
+    monkeypatch.setattr(relay, "_post_policy", _post)
+    relay.send_relay_policy()  # boot: telegram confirmed, discord refused, retry scheduled
+    replies["discord"] = ["block"]
+    retry = threading.Thread(target=relay._policy_retry.function, args=relay._policy_retry.args)
+    retry.start()
+    assert entered.wait(5)
+    boot = threading.Thread(target=relay.send_relay_policy)
+    boot.start()
+    release.set()
+    retry.join(5)
+    boot.join(5)
+    assert relay.relay_bot_deny_unconfirmed("telegram") is True  # the later declaration re-armed it and failed
+    assert relay._policy_retry.is_alive()  # so a retry must still be scheduled
+
+
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_a_redirected_policy_post_is_not_an_acknowledgement(code):
     import threading
