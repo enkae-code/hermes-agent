@@ -19,6 +19,7 @@ from starlette.websockets import WebSocketDisconnect
 from websockets.sync.server import serve
 
 from hermes_cli import web_server_session_relay as relay_mod
+from tests.hermes_cli._in_process import in_process_app
 
 _TOKEN = "c" * 43
 _HEADERS = {"X-Hermes-Session-Token": _TOKEN}
@@ -91,7 +92,7 @@ def relayed_webapp(monkeypatch, tmp_path):
 
     try:
         yield SimpleNamespace(
-            client=TestClient(server.app, base_url="http://127.0.0.1"),
+            client=TestClient(in_process_app(server.app), base_url="http://127.0.0.1"),
             relay=relay,
             homes={"default": launch, "beta": beta},
             dials=dials,

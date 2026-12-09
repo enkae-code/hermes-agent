@@ -13,6 +13,8 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from tests.hermes_cli._in_process import in_process_app
+
 
 def _seed_named_profile(hermes_home: Path, name: str = "work") -> Path:
     profile_dir = hermes_home / "profiles" / name
@@ -398,7 +400,7 @@ def test_export_download_cleans_temp_dir_on_mid_stream_disconnect(env):
             "server": ("127.0.0.1", 9119),
         }
         with pytest.raises(ConnectionResetError):
-            await env["app"](scope, receive, send)
+            await in_process_app(env["app"])(scope, receive, send)
         assert sent_status == [200]
         assert sent_chunks == 1
 
