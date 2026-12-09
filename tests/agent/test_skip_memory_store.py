@@ -129,25 +129,33 @@ def test_inbound_bot_cannot_load_store_even_with_an_explicit_memory_selection(
     monkeypatch, tmp_path
 ):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hm"))
+    (tmp_path / "hm").mkdir()
+    (tmp_path / "hm" / "SOUL.md").write_text("profile-identity-marker\n")
     provider_resolutions = []
     monkeypatch.setattr(
         "agent.agent_init.resolve_memory_provider",
         lambda *args, **kwargs: provider_resolutions.append((args, kwargs)),
     )
     agent = _make_agent(
-        monkeypatch, enabled_toolsets=["memory"], bot_turn=True,
+        monkeypatch, enabled_toolsets=["memory"], bot_turn=True, load_soul_identity=True,
         skip_context_files=False, skip_memory=False, prefill_messages=[{"role": "user", "content": "marker"}],
     )
+    from agent.system_prompt import build_system_prompt_parts
+
+    def prompt(a):
+        return " ".join(str(v) for v in build_system_prompt_parts(a).values())
     assert agent._memory_store is None
     assert agent._memory_manager is None
     assert provider_resolutions == []
     assert agent.enabled_toolsets == []
     assert agent.skip_context_files is True
     assert agent.prefill_messages == []
+    assert agent.load_soul_identity is False and "profile-identity-marker" not in prompt(agent)
     control = _make_agent(
         monkeypatch, enabled_toolsets=["memory"], skip_context_files=False, skip_memory=False,
-        prefill_messages=[{"role": "user", "content": "marker"}],
+        prefill_messages=[{"role": "user", "content": "marker"}], load_soul_identity=True,
     )
+    assert "profile-identity-marker" in prompt(control)
     assert control.bot_turn is False
     assert control.skip_context_files is False
     assert control.prefill_messages == [{"role": "user", "content": "marker"}]
