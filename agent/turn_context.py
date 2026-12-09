@@ -17,7 +17,6 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from agent.actor_scope import bot_actor
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
@@ -1268,7 +1267,6 @@ def build_turn_context(
     # client-managed history, which then trips the "stored system prompt is null; rebuilding from scratch"
     # warning and a needless first-turn prefix cache miss. (Issue #45499.)
     set_session_context(agent.session_id)
-    bot_actor.set(getattr(agent, "bot_turn", False) is True)  # every thread/aux call this turn spawns inherits it
     set_current_write_origin(getattr(agent, "_memory_write_origin", "assistant_tool"))
     from tools.skill_provenance import set_review_attended
     set_review_attended(getattr(agent, "_review_attended", False))

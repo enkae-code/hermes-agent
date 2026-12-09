@@ -128,3 +128,31 @@ def test_a_bot_never_reuses_an_auxiliary_client_warmed_by_a_human(monkeypatch):
     assert isinstance(warmed, _Ext) and get() is warmed  # the human route is cached and reused
     assert _in_bot_scope(get) is None  # the bot resolves its own route and never receives the warmed client
     assert warmed.requests == []
+
+
+@pytest.mark.parametrize("ends", ["return", "raise"])
+def test_the_bot_actor_scope_ends_with_the_public_turn(monkeypatch, ends):
+    """A later human turn or provider init in the same context never inherits a finished bot turn's scope."""
+    seen = []
+
+    def turn(agent, *_a, **_kw):
+        seen.append(bot_actor.get())
+        if ends == "raise":
+            raise _Stop
+        return {"final_response": "ok", "messages": []}
+
+    monkeypatch.setattr(conversation_loop, "_run_conversation_turn", turn)
+    for name in ("fence_result_reply", "settle_held_final"):
+        monkeypatch.setattr(f"agent.turn_finalizer.{name}", lambda *a, **kw: None)
+    monkeypatch.setattr("agent.turn_context.export_current_turn_boundary", lambda agent, result, msg: result)
+    monkeypatch.setattr("agent.primary_auth_fallback.lead_failed_turn_with_primary_auth", lambda *a, **kw: None)
+    monkeypatch.setattr(conversation_loop, "_close_durable_failed_turn", lambda *a, **kw: None)
+
+    def run():
+        try:
+            conversation_loop.run_conversation(SimpleNamespace(bot_turn=True), "hi")
+        except _Stop:
+            pass
+        return bot_actor.get()
+
+    assert contextvars.copy_context().run(run) is False and seen == [True]
