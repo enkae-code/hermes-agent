@@ -67,6 +67,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         self.member_rpcs = {}
         # ponytail: restart loses the in-memory wake hint; the durable note still reaches the next room turn.
         self._deferred_wakes = {}  # keyed by seat ref even if the room lookup failed
+        self._transport_installed = False
         super().__init__(None, store=authority_persistence(authority), placement='profile')
 
     def wake_after_note(self, ref, seq, run_key) -> bool:
