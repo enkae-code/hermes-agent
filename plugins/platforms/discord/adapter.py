@@ -5974,7 +5974,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             )
             auto_thread = self._extra_or_env_flag("auto_thread", "DISCORD_AUTO_THREAD", "true", truthy=True)
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
-            if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
+            # A bot actor (Discord's flag or bot_users) never makes Hermes create a thread: that Discord write
+            # happens before the gateway's bot rules see the turn. A permitted bot reply stays inline.
+            author = getattr(message, "author", None)
+            bot_actor = getattr(author, "bot", False) is True or configured_bot_user(
+                getattr(self, "config", None), getattr(author, "id", None))
+            if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message and not bot_actor:
                 thread = await self._auto_create_thread(message)
                 if thread:
                     parent_channel_id = str(message.channel.id)

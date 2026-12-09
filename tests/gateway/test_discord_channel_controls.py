@@ -237,3 +237,28 @@ def test_config_bridges_ignored_channels(monkeypatch, tmp_path):
     assert os.getenv("DISCORD_IGNORED_CHANNELS") == "111,222"
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag,listed,threads", [
+    (True, False, False),   # Discord's bot flag
+    (False, True, False),   # an account in bot_users
+    (False, False, True),   # an admitted human keeps auto-threading
+])
+async def test_a_bot_actor_message_never_auto_creates_a_thread(adapter, monkeypatch, flag, listed, threads):
+    """Auto-thread is a Discord write made before the gateway's bot rules run; a bot's permitted
+    message is still dispatched, inline in its channel."""
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_ALLOW_BOTS", "all")
+    for var in ("DISCORD_AUTO_THREAD", "DISCORD_IGNORED_CHANNELS", "DISCORD_NO_THREAD_CHANNELS", "DISCORD_FREE_RESPONSE_CHANNELS"):
+        monkeypatch.delenv(var, raising=False)
+    if listed:
+        adapter.config.extra["bot_users"] = ["42"]
+    adapter._auto_create_thread = AsyncMock(return_value=FakeThread(channel_id=999))
+    message = make_message(channel=FakeTextChannel(channel_id=700), content="hello")
+    message.author.bot = flag
+
+    await adapter._handle_message(message)
+
+    assert adapter._auto_create_thread.called is threads
+    adapter.handle_message.assert_awaited_once()
