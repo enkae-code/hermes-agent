@@ -164,7 +164,7 @@ def release_session_devices(authority, session_ids) -> None:
 
 def _owner(turn):
     if getattr(getattr(getattr(turn, "_ctx", None), "source", None), "is_bot", False) is True:
-        return None  # Automated turns must not inherit a human's device route.
+        return None  # A bot-authored turn (source.is_bot) never reaches the session's device.
     return getattr(turn, "_approval_owner", None)
 
 

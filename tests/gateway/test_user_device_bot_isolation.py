@@ -25,11 +25,12 @@ def test_user_device_route_is_human_only(monkeypatch, is_bot):
     transport = SimpleNamespace(
         user_device={"device_id": "fixture-device", "mode": "always"}
     )
-    user_device_bridge.note_connection(authority, owner_id, transport)
-    source = SessionSource(platform=Platform.WEBHOOK, chat_id="fixture", is_bot=is_bot)
-    turn = TurnRunner(object(), SimpleNamespace(source=source, session_id=task_id))
-    token = user_device_bridge.bind_turn(turn)
+    token = None
     try:
+        user_device_bridge.note_connection(authority, owner_id, transport)
+        source = SessionSource(platform=Platform.WEBHOOK, chat_id="fixture", is_bot=is_bot)
+        turn = TurnRunner(object(), SimpleNamespace(source=source, session_id=task_id))
+        token = user_device_bridge.bind_turn(turn)
         expected = None if is_bot else transport.user_device
         assert user_device_bridge.turn_device(turn) == expected
         assert (route_for_task(task_id) is None) is is_bot
