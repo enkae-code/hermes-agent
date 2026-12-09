@@ -540,6 +540,20 @@ async def test_a_bot_root_dm_never_recovers_into_or_opens_a_telegram_topic(monke
     assert adapter._create_dm_topic.await_count == (0 if is_bot else 1)  # no platform side effect for a bot
 
 
+@pytest.mark.parametrize("is_bot", [True, False])
+def test_a_bot_root_dm_is_not_held_at_the_human_topic_lobby(monkeypatch, is_bot):
+    """The lobby gate (run_inbound: reminder or drop before the agent runs) reads this predicate, so an
+    admitted bot's root-DM turn runs on its isolated route while a human is still sent to a topic."""
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr(runner, "_is_telegram_dm", lambda source: True, raising=False)
+    monkeypatch.setattr(runner, "_telegram_topic_mode_enabled", lambda source: True, raising=False)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", user_id="42", is_bot=is_bot)
+
+    assert runner._is_telegram_topic_root_lobby(source) is (not is_bot)
+
+
 def test_telegram_observe_mode_keeps_bot_chatter_as_human_context_and_bots_on_their_own_routes(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import patch

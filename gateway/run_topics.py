@@ -87,9 +87,11 @@ class GatewayTopicThreadsMixin:
         return raw is True
 
     def _is_telegram_topic_root_lobby(self, source: SessionSource) -> bool:
-        """True for the main Telegram DM (or General topic) when topic mode has made it a lobby."""
+        """True for the main Telegram DM (or General topic) when topic mode has made it a lobby. Never for a bot
+        turn: the lobby is the human's topic UI, so an admitted bot runs on its own isolated root route."""
         return (
-            self._is_telegram_dm(source) and self._telegram_topic_mode_enabled(source)
+            getattr(source, "is_bot", False) is not True
+            and self._is_telegram_dm(source) and self._telegram_topic_mode_enabled(source)
             and str(source.thread_id or "") in self._TELEGRAM_GENERAL_TOPIC_IDS
         )
 
