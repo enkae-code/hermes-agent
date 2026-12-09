@@ -314,7 +314,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A loaded ``hold_stream`` transform rewrites this session's reply before the user may see it:
         # no drafts, edits, native stream or commentary bubbles; the rewrite goes out as one plain
         # final while the typing indicator runs (the agent also withholds every delta).
-        held = stream_held()
+        # A bot turn is held the same way: its reply goes out once through the ordinary final send, which keeps
+        # bot text literal (no markup strip, no attachment extraction); the stream renderer would strip it.
+        held = stream_held() or getattr(ctx.source, "is_bot", False) is True
         # show_reasoning keeps the 💭 block ABOVE the answer by sending them as one message: suppress
         # the final answer's live deltas so the normal combined send fires (reasoning prepended) rather
         # than streaming the answer and trailing the reasoning after it. Interim tool-progress

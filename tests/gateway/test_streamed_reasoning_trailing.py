@@ -127,6 +127,33 @@ async def test_setup_stream_consumer_gates_on_reasoning(monkeypatch, show_reason
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_a_bot_turn_gets_no_stream_consumer(monkeypatch, is_bot):
+    """The stream renderer strips image markup on the assumption the uploader sends it, but a bot turn has
+    no uploader: it gets no stream deltas or commentary, so its one ordinary final send stays literal."""
+    import gateway.run as gateway_run
+    from gateway.run_turn_runner import TurnRunner
+
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {"display": {"show_reasoning": False}})
+    monkeypatch.setattr("gateway.stream_consumer.GatewayStreamConsumer", _Consumer)
+    adapter = ProgressCaptureAdapter(platform=Platform.TELEGRAM)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", is_bot=is_bot)
+    ctx = SimpleNamespace(
+        mute_notification_reply=False, streaming_tts_consumer_holder=[None], user_config={},
+        resolve_display_setting=lambda *_a: None, scheduled_heartbeat=False,
+        interim_assistant_messages_enabled=True, source=source,
+        _status_thread_metadata=None, progress_queue=None, event_message_id=None,
+        _run_still_current=lambda: True, stream_consumer_holder=[None],
+    )
+    consumer, callback, _interim, want_interim = TurnRunner(_stream_runner(adapter, False), ctx)._setup_stream_consumer(
+        "telegram")
+    assert (consumer is None and callback is None and want_interim is False) is is_bot
+    if is_bot:  # the proxy path too, before any streaming config is read
+        from gateway.run import GatewayRunner
+        assert GatewayRunner._proxy_stream_consumer(object.__new__(GatewayRunner), source, None, None, lambda: True) is None
+
+
+@pytest.mark.asyncio
 async def test_no_reasoning_block_when_hidden(monkeypatch):
     """show_reasoning off: the normal send carries the bare answer, no 💭 block."""
     _runner, adapter, returned = await _deliver(monkeypatch, show_reasoning=False, already_sent=False)

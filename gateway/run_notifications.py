@@ -340,7 +340,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 MessageEvent(text="", source=source, ledger_message_id=inbound_message_id),
                 session_key, response, adapter)
         if not text_already_delivered:
-            text_content = _strip_response_attachments_for_direct_send(response, adapter)
+            # A bot turn has no file authority, so nothing uploads its markup: its text is sent literal.
+            text_content = (response.strip() if getattr(source, "is_bot", False) is True
+                            else _strip_response_attachments_for_direct_send(response, adapter))
             if text_content:
                 # Reconcile-by-edit first: a stream-sealed message already carries most of the answer;
                 # a plain send here would duplicate it.

@@ -347,3 +347,20 @@ async def test_ephemeral_delete_targets_the_adapter_that_sent_the_final(tmp_path
 
     sender._schedule_ephemeral_delete.assert_called_once_with(CHAT, "900", 30)
     replacement._schedule_ephemeral_delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_bot", [True, False])
+async def test_a_queued_bot_final_is_sent_literal_without_attachment_extraction(monkeypatch, is_bot):
+    """Nothing uploads a bot turn's markup, so the queued lane sends its text as written."""
+    adapter = _telegram_adapter()
+    extract = MagicMock(wraps=adapter.extract_media)
+    monkeypatch.setattr(adapter, "extract_media", extract)
+    source = _source()
+    source.is_bot = is_bot
+    text = "Diagram: ![arch](https://example.com/arch.png)"
+
+    await _deliver(adapter, text=text, source=source)
+
+    assert (adapter.send.await_args.kwargs["content"] == text) is is_bot
+    assert extract.called is (not is_bot)
