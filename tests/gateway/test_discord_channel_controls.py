@@ -240,12 +240,13 @@ def test_config_bridges_ignored_channels(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flag,listed,threads", [
-    (True, False, False),   # Discord's bot flag
-    (False, True, False),   # an account in bot_users
-    (False, False, True),   # an admitted human keeps auto-threading
+@pytest.mark.parametrize("flag,listed,webhook,threads", [
+    (True, False, False, False),   # Discord's bot flag
+    (False, True, False, False),   # an account in bot_users
+    (False, False, True, False),   # a webhook post without the bot flag
+    (False, False, False, True),   # an admitted human keeps auto-threading
 ])
-async def test_a_bot_actor_message_never_auto_creates_a_thread(adapter, monkeypatch, flag, listed, threads):
+async def test_a_bot_actor_message_never_auto_creates_a_thread(adapter, monkeypatch, flag, listed, webhook, threads):
     """Auto-thread is a Discord write made before the gateway's bot rules run; a bot's permitted
     message is still dispatched, inline in its channel."""
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
@@ -257,6 +258,8 @@ async def test_a_bot_actor_message_never_auto_creates_a_thread(adapter, monkeypa
     adapter._auto_create_thread = AsyncMock(return_value=FakeThread(channel_id=999))
     message = make_message(channel=FakeTextChannel(channel_id=700), content="hello")
     message.author.bot = flag
+    if webhook:
+        message.webhook_id = 5555
 
     await adapter._handle_message(message)
 
