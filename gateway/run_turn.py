@@ -575,9 +575,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return {"final_response": text, "messages": [], "api_calls": 0, "tools": []}
 
     def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
-        """Platform stream consumer for the proxy path when streaming is enabled, else ``None`` (always for a bot turn)."""
-        if getattr(source, "is_bot", False) is True:
-            return None
+        """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
         from gateway.run import _load_gateway_config, _platform_config_key
         from gateway.run_config_loaders import streaming_config_for_source
         _scfg = streaming_config_for_source(self, source)

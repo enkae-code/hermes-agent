@@ -148,9 +148,6 @@ async def test_a_bot_turn_gets_no_stream_consumer(monkeypatch, is_bot):
     consumer, callback, _interim, want_interim = TurnRunner(_stream_runner(adapter, False), ctx)._setup_stream_consumer(
         "telegram")
     assert (consumer is None and callback is None and want_interim is False) is is_bot
-    if is_bot:  # the proxy path too, before any streaming config is read
-        from gateway.run import GatewayRunner
-        assert GatewayRunner._proxy_stream_consumer(object.__new__(GatewayRunner), source, None, None, lambda: True) is None
 
 
 @pytest.mark.asyncio
