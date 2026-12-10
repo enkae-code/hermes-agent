@@ -8982,17 +8982,9 @@
             "title": "Request Id"
           },
           "fallback": {
-            "anyOf": [
-              {
-                "const": "none",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Fallback"
+            "const": "none",
+            "title": "Fallback",
+            "type": "string"
           },
           "source": {
             "default": "cli",

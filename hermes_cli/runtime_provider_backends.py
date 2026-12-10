@@ -105,7 +105,7 @@ def _resolve_azure_foundry_runtime(*, requested_provider: str, model_cfg: dict[s
         return rp._runtime("azure-foundry", cfg_api_mode, base_url, api_key, credential_kind="oauth" if auth_mode == "entra_id" else "api_key", auth_mode=auth_mode, entra=entra, source=source,
                            requested_provider=requested_provider)
     return rp._runtime("azure-foundry", cfg_api_mode, base_url, _azure_foundry_api_key(rp, explicit_api_key),
-                       auth_mode="api_key", source="explicit" if (explicit_api_key or explicit_base_url) else "config",
+                       credential_kind="api_key", auth_mode="api_key", source="explicit" if (explicit_api_key or explicit_base_url) else "config",
                        requested_provider=requested_provider)
 
 

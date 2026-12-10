@@ -125,7 +125,17 @@ def _profile_key(store, *, create=False):
             info = os.fstat(gateway)
             if info.st_uid != os.geteuid() or info.st_mode & 0o022:  # windows-footgun: ok — fcntl import refuses Windows first
                 raise AuthorityRefusal("storage_unavailable")
-            fcntl.flock(gateway, fcntl.LOCK_EX if create else fcntl.LOCK_SH)
+            import time
+            operation = (fcntl.LOCK_EX if create else fcntl.LOCK_SH) | fcntl.LOCK_NB
+            deadline = time.monotonic() + 0.25
+            while True:
+                try:
+                    fcntl.flock(gateway, operation)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise AuthorityRefusal("storage_unavailable") from None
+                    time.sleep(0.01)
             try:
                 fd = opened(_KEY_FILE, os.O_RDONLY | os.O_NONBLOCK, parent=gateway)
             except FileNotFoundError:

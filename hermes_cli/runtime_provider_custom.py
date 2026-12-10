@@ -806,8 +806,9 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
     except Exception:
         endpoint = None
     if endpoint:
-        return rp._runtime("custom", "chat_completions", endpoint["base_url"],
-                           (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
+        key = (explicit_api_key or "").strip() or endpoint["api_key"]
+        return rp._runtime("custom", "chat_completions", endpoint["base_url"], key or "no-key-required",
+                           credential_kind="unknown" if key else "no_auth", source="local-runtime",
                            requested_provider=requested_provider)
     try:
         enabled = bool((rp.load_config().get("local_runtime") or {}).get("enabled"))

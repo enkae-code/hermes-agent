@@ -180,6 +180,13 @@ async def route_owner(tmp_path, monkeypatch, request):
         close_stores_under(home)
 
 
+def test_create_contract_fallback_is_omittable_but_not_nullable():
+    schema = CanonicalCreateParams.model_json_schema(mode="serialization")
+    assert "fallback" not in schema.get("required", [])
+    assert schema["properties"]["fallback"].get("const") == "none"
+    assert "fallback" not in CanonicalCreateParams().model_dump()
+
+
 async def _assert_unadvertised(owner):
     result = (await owner.rpc("runtime.describe", {}))["result"]
     assert all(
@@ -1116,7 +1123,11 @@ async def test_locked_create_retry_returns_the_winner_and_refuses_relock(
     rotated = {"OPENROUTER_API_KEY": "sk-or-v1-" + "y" * 32}
     reads = admission_profile()
     if case == "overlap":
+        from gateway import session_worker_construct as worker
+        read = Mock(wraps=worker._read_prefill)
+        monkeypatch.setattr(worker, "_read_prefill", read)
         _overlapping_retry(owner, params, admission_profile, rotated, discovery)
+        read.assert_called_once()
         return
 
     plain = {k: v for k, v in params.items() if k != "fallback"}
@@ -1170,3 +1181,97 @@ async def test_unlocked_retry_keeps_the_frozen_alias_client_env_and_explicit_key
     assert (await owner.rpc("session.create", explicit))["result"]["session_id"] == sid
     reply = await owner.rpc("session.create", dict(explicit, api_key="different"))
     assert reply["error"]["data"]["reason"] == "admission_conflict"
+
+
+@pytest.mark.asyncio
+async def test_unlocked_alias_retry_normalizes_explicit_provider(route_owner, admission_profile):
+    owner = route_owner
+    alias = {"model": "vendor/model", "provider": "custom", "base_url": "http://fake.invalid/v1"}
+    admission_profile(root={"model_aliases": {"fixture-alias": alias}})
+    params = owner.params(request_id="spaces", model="fixture-alias", provider=" custom ")
+    sid = (await owner.rpc("session.create", params))["result"]["session_id"]
+    saved = owner.authority.persistence.bindings.receipt(sid)
+    assert json.loads(saved.policy["request_json"])["provider"] == "custom"
+    admission_profile()  # The frozen alias receipt is the only source for a retry.
+    assert (await owner.rpc("session.create", params))["result"]["session_id"] == sid
+    reply = await owner.rpc("session.create", dict(params, provider="different"))
+    assert reply["error"]["data"]["reason"] == "invalid_params"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_locked_resume_after_profile_edit_skips_refresh(route_owner, admission_profile, monkeypatch, caplog):
+    owner = route_owner
+    admission_profile()
+    params = owner.params(request_id="refresh", fallback="none")
+    sid = (await owner.rpc("session.create", params))["result"]["session_id"]
+    db = owner.authority.persistence
+    saved = db.bindings.receipt(sid)
+    admission_profile({"default": "vendor/changed"}, root={"agent": {"max_turns": 7}})
+    cls = type(db.runtime)
+    original = cls.commit_refreshed_policy
+    calls = []
+
+    def observed(self, *args, **kwargs):
+        calls.append(kwargs['session_id'])
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(cls, 'commit_refreshed_policy', observed)
+    with _retry_socket(owner, saved.principal_id) as ws:
+        caplog.clear()
+        reply = await owner.rpc('session.resume', {'session_id': sid}, ws=ws)
+    assert reply['result']['session_id'] == sid and db.bindings.receipt(sid) == saved
+    assert not calls
+    assert not [r for r in caplog.records if r.levelno >= 30 and r.name == 'gateway.session_policy_refresh']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_contended_locked_retry_keeps_authority_responsive(route_owner, admission_profile, monkeypatch):
+    import fcntl
+    import os
+    import threading
+    import time
+
+    owner = route_owner
+    admission_profile()
+    params = owner.params(request_id='contention', fallback='none')
+    assert 'result' in await owner.rpc('session.create', params)
+    held, release = threading.Event(), threading.Event()
+    attempted = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    flock = fcntl.flock
+
+    def hold():
+        fd = os.open(owner.home / 'gateway', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            flock(fd, fcntl.LOCK_EX)
+            held.set()
+            release.wait(4)  # let a regression unwind rather than wedging pytest
+        finally:
+            os.close(fd)
+
+    def observe(fd, operation):
+        loop.call_soon_threadsafe(attempted.set)
+        return flock(fd, operation)
+
+    connection = AuthorityConnection(owner.authority, object(), dict(user_id='owner', provider='local',
+        profile_id=str(owner.home), instance_id=owner.authority.instance_id, native_bootstrap=True,
+        capabilities=['session:create', 'session:read', 'session:control']))
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert await asyncio.to_thread(held.wait, 2)
+        monkeypatch.setattr(fcntl, 'flock', observe)
+        start = time.monotonic()
+        retry = asyncio.create_task(connection.dispatch(dict(id=1, method='session.create', params=params)))
+        await asyncio.wait_for(attempted.wait(), 2)
+        ping = await connection.dispatch(dict(id=2, method='ping', params={}))
+        assert 'result' in ping and not retry.done()
+        reply = await retry
+        assert reply['error']['data']['reason'] == 'storage_unavailable'
+        assert time.monotonic() - start < 2
+    finally:
+        release.set()
+        thread.join()
+        await connection.close()

@@ -4,7 +4,8 @@ Reuse upstream authority-only value shapes; these overrides do not widen METHODS
 """
 from typing import Literal
 
-from pydantic import Field, RootModel
+from pydantic import MISSING, Field, RootModel
+from pydantic.json_schema import SkipJsonSchema
 
 from .base import JsonValue, Params, Result
 from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
@@ -21,7 +22,8 @@ class CanonicalSessionParams(ProfileParams):
 
 class CanonicalCreateParams(ProfileParams):
     request_id: str | None = None
-    fallback: Literal['none'] | None = None
+    # Let the handler return its field-specific refusal for an explicit null, never advertise it.
+    fallback: Literal['none'] | SkipJsonSchema[None] | MISSING = MISSING
     source: Literal['cli', 'tui', 'gui', 'acp', 'tool', 'oneshot'] = 'cli'
     cwd: str | None = None
     # The sessions-row ``cwd`` when it differs from the execution ``cwd`` (the classic CLI records

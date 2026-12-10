@@ -923,11 +923,6 @@ def _explicit_nous(requested_provider, model_cfg, api_key, explicit_base_url, ta
                     expires_at=expires_at, requested_provider=requested_provider)
 
 
-def _actual_local_key(provider: str, api_key: str, base_url: str) -> str:
-    """Actual Computer's loopback daemon speaks a no-auth local API — substitute the placeholder key."""
-    return ACTUAL_LOCAL_NOAUTH_PLACEHOLDER if provider == "actual" and not api_key and is_actual_local_base_url(base_url) else api_key
-
-
 def _actual_url(provider: str, base_url: str) -> str:
     return normalize_actual_base_url(base_url) if provider == "actual" else base_url
 
@@ -942,20 +937,20 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
         else:
             base_url = provider_env_base_url(pconfig).rstrip("/") or pconfig.inference_base_url
     base_url = _actual_url(provider, base_url)
+    credential_kind = "unknown"
     if not api_key:
         creds = resolve_api_key_provider_credentials(provider)
         api_key = creds.get("api_key", "")
+        credential_kind = creds.get("credential_kind", "unknown")
         if not base_url:
             base_url = _actual_url(provider, creds.get("base_url", "").rstrip("/"))
     api_mode = _api_key_provider_api_mode(provider, model_cfg, api_key, base_url, target_model or model_cfg.get("default", ""),
                                           opencode_by_model=True)
     base_url = _finalize_base_url(provider, api_mode, base_url)
-    api_key = _actual_local_key(provider, api_key, base_url)
-    no_auth = (provider == "actual" and api_key == ACTUAL_LOCAL_NOAUTH_PLACEHOLDER) or (
-        provider == "lmstudio" and api_key == auth_mod.LMSTUDIO_NOAUTH_PLACEHOLDER
-    )
+    if provider == "actual" and not api_key and is_actual_local_base_url(base_url):
+        api_key, credential_kind = ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, "no_auth"
     return _runtime(provider, api_mode, base_url.rstrip("/"), api_key,
-                    credential_kind="no_auth" if no_auth else "unknown", source="explicit", requested_provider=requested_provider)
+                    credential_kind=credential_kind, source="explicit", requested_provider=requested_provider)
 
 
 # Providers with a dedicated explicit-credential builder; everything else goes through the
@@ -1153,12 +1148,13 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
     if provider == "actual" and not has_usable_secret(creds.get("api_key")):
         cfg_url = _config_base_url_for_provider(model_cfg, provider)
         if is_actual_local_base_url(normalize_actual_base_url(cfg_url or creds.get("base_url", "").rstrip("/"))):
-            creds = {**creds, "api_key": ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, "source": creds.get("source") or "local-offline"}
+            creds = {**creds, "api_key": ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, "credential_kind": "no_auth",
+                     "source": creds.get("source") or "local-offline"}
     # Honour model.base_url when the configured provider matches (e.g. api.minimaxi.com China endpoint).
     base_url = _actual_url(provider, _config_base_url_for_provider(model_cfg, provider) or creds.get("base_url", "").rstrip("/"))
     declared, entry_key = _owned_url_credential(base_url, model_cfg, provider)
     if declared:  # the URL's owner supplies the key; the built-in's env key is another account's
-        creds = {**creds, "api_key": entry_key, "source": "config:providers"}
+        creds = {**creds, "api_key": entry_key, "credential_kind": "unknown", "source": "config:providers"}
     # An explicitly selected API-key provider is authoritative: an empty key would defer failure
     # to the first request and make a later fallback look like a silent provider switch.
     if not has_usable_secret(creds.get("api_key")) and not (declared and entry_key):
@@ -1170,12 +1166,8 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
     api_mode = _api_key_provider_api_mode(provider, model_cfg, creds.get("api_key", ""), base_url,
                                           target_model or model_cfg.get("default", ""), opencode_by_model=True)
     base_url = _finalize_base_url(provider, api_mode, base_url)
-    api_key = _actual_local_key(provider, creds.get("api_key", ""), base_url)
-    no_auth = (provider == "actual" and api_key == ACTUAL_LOCAL_NOAUTH_PLACEHOLDER) or (
-        provider == "lmstudio" and api_key == auth_mod.LMSTUDIO_NOAUTH_PLACEHOLDER
-    )
-    return _runtime(provider, api_mode, base_url, api_key,
-                    credential_kind="no_auth" if no_auth else "unknown", source=creds.get("source", "env"), requested_provider=requested_provider)
+    return _runtime(provider, api_mode, base_url, creds.get("api_key", ""),
+                    credential_kind=creds.get("credential_kind", "unknown"), source=creds.get("source", "env"), requested_provider=requested_provider)
 
 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
@@ -1332,14 +1324,17 @@ def static_openrouter_model(config: dict) -> str:
 
 
 def _resolve_static_openrouter(requested, target_model, explicit_api_key, explicit_base_url):
-    from hermes_cli.runtime_provider_custom import builtin_named_entries, named_custom_provider_config_path
+    from hermes_cli.runtime_provider_custom import builtin_named_entries
+    from providers import _REGISTRY, _bound_home_layer
 
     config = _FROZEN_RUNTIME_CONFIG.get()
     if (config is None or requested != 'openrouter' or target_model != static_openrouter_model(config)
             or explicit_api_key is not None or explicit_base_url is not None):
         raise ValueError('route_lock_unsupported')
     _raise_if_provider_disabled(requested)
-    if (named_custom_provider_config_path(requested, config) is not None
+    # The ordinary alias lookup discovers plugins. Inspect only registrations already in this home or process.
+    profiles = {**_REGISTRY, **_bound_home_layer()[0].registry}.values()
+    if (any(requested in p.aliases and p.name != requested for p in profiles)
             or any(not isinstance(entry, dict) or entry.keys() - {'enabled'}
                    for entry in builtin_named_entries(requested, config.get('providers', {})).values())
             or _openrouter_should_use_pool(requested, config['model'], None, None)):
@@ -1347,7 +1342,7 @@ def _resolve_static_openrouter(requested, target_model, explicit_api_key, explic
     runtime = _resolve_openrouter_runtime(requested_provider=requested, static_admission=True)
     if (runtime.get('credential_kind') != 'api_key'
             or type(runtime.get('api_key')) is not str or not has_usable_secret(runtime['api_key'])
-            or not re.fullmatch(r'[!-~]+', runtime['api_key']) or any(callable(v) for v in runtime.values())
+            or not re.fullmatch(r'sk-or-[A-Za-z0-9_-]{32,}', runtime['api_key']) or any(callable(v) for v in runtime.values())
             or runtime.get('base_url') != OPENROUTER_BASE_URL or runtime.get('provider') != 'openrouter'
             or runtime.get('api_mode') != 'chat_completions'
             or runtime.keys() - {'credential_kind', 'api_key', 'base_url', 'provider', 'api_mode', 'source'}):

@@ -82,6 +82,75 @@ def test_openrouter_provenance_tracks_the_winning_candidate(runtime_home, monkey
     ) == ("openrouter", "https://openrouter.ai/api/v1", "chat_completions", "unknown")
 
 
+@pytest.fixture
+def static_route(runtime_home, monkeypatch):
+    model = {"provider": "openrouter", "default": "vendor/model"}
+    monkeypatch.setenv("OPENROUTER_BASE_URL", rp.OPENROUTER_BASE_URL)
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-" + "Ab_9-xyZ" * 4)
+    with rp.frozen_runtime_config({"model": model}):
+        yield lambda: rp.resolve_runtime_provider(
+            requested="openrouter", target_model=model["default"], static_admission=True
+        )
+
+
+def test_static_registered_alias(static_route, monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    layer = providers._bound_home_layer()[0]
+    monkeypatch.setattr(layer, "registry", dict(layer.registry))
+    monkeypatch.setattr(layer, "aliases", dict(layer.aliases))
+    monkeypatch.setattr(providers, "_discovered", False)
+    monkeypatch.setattr(
+        providers, "_discover_providers", lambda: pytest.fail("discovery")
+    )
+    monkeypatch.setattr(providers, "_home_layer", lambda: pytest.fail("home discovery"))
+    assert static_route()["credential_kind"] == "api_key"
+    target = providers._REGISTRATION_TARGET.set(layer)
+    try:
+        providers.register_provider(
+            ProviderProfile(name="qwen-oauth", aliases=("openrouter",))
+        )
+    finally:
+        providers._REGISTRATION_TARGET.reset(target)
+    monkeypatch.setattr(
+        rp, "_resolve_openrouter_runtime", lambda **_: pytest.fail("credential lookup")
+    )
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["${MISSING}", "", "a" * 31, "a" * 32 + "!"],
+    ids=["template", "bare", "short", "invalid-character"],
+)
+def test_static_key_shape_only(static_route, monkeypatch, suffix):
+    key = "sk-or-" + suffix
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    assert rp.resolve_runtime_provider(requested="openrouter")["api_key"] == key
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_azure_api_key_mode(runtime_home, monkeypatch, explicit):
+    model = {"provider": "azure-foundry", "base_url": "https://foundry.invalid/v1"}
+    write_config(runtime_home, model)
+    monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", "fake-configured-key")
+    result = rp.resolve_runtime_provider(
+        requested="azure-foundry",
+        explicit_api_key="fake-supplied-key" if explicit else None,
+    )
+    assert (result["auth_mode"], result["credential_kind"]) == ("api_key", "api_key")
+    with (
+        rp.frozen_runtime_config({"model": model}),
+        pytest.raises(ValueError, match="^route_lock_unsupported$"),
+    ):
+        rp.resolve_runtime_provider(requested="azure-foundry", static_admission=True)
+
+
 def test_pool_provenance_survives_alias_and_env_seeding(runtime_home, monkeypatch):
     from agent.credential_pool import load_pool
 
@@ -394,13 +463,6 @@ def test_registry_env_and_placeholder_arms_keep_provenance(runtime_home, monkeyp
     )
     monkeypatch.setattr(rp, "_finalize_base_url", lambda _provider, _mode, url: url)
     monkeypatch.setattr(rp, "_actual_url", lambda _provider, url: url)
-    monkeypatch.setattr(
-        rp,
-        "_actual_local_key",
-        lambda provider, key, _url: (
-            rp.ACTUAL_LOCAL_NOAUTH_PLACEHOLDER if provider == "actual" else key
-        ),
-    )
     cfg = SimpleNamespace(api_key_env_vars=(), inference_base_url="")
     local = rp._api_key_provider_runtime(
         "actual", cfg, "actual", {"provider": "actual"}, "model-x"
@@ -515,42 +577,32 @@ def test_external_process_rung_marks_process_login(runtime_home, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("provider", "placeholder", "expected"),
+    "provider,placeholder",
     [
-        ("actual", rp.ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, "no_auth"),
-        ("lmstudio", rp.auth_mod.LMSTUDIO_NOAUTH_PLACEHOLDER, "no_auth"),
-        ("lmstudio", "fake-key", "unknown"),
+        ("actual", rp.ACTUAL_LOCAL_NOAUTH_PLACEHOLDER),
+        ("lmstudio", rp.auth_mod.LMSTUDIO_NOAUTH_PLACEHOLDER),
+        ("llamacpp", "no-key-required"),
     ],
 )
-def test_explicit_registry_local_placeholder_and_key_arms(
-    runtime_home, monkeypatch, provider, placeholder, expected
-):
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(
-        rp, "resolve_api_key_provider_credentials", lambda _provider: {}
-    )
-    monkeypatch.setattr(
-        rp, "_api_key_provider_api_mode", lambda *_args, **_kwargs: "chat_completions"
-    )
-    monkeypatch.setattr(rp, "_finalize_base_url", lambda _provider, _mode, url: url)
-    monkeypatch.setattr(rp, "_actual_url", lambda _provider, url: url)
-    monkeypatch.setattr(rp, "_actual_local_key", lambda _provider, key, _url: key)
-    result = rp._explicit_api_key_provider(
-        provider,
-        SimpleNamespace(inference_base_url="", api_key_env_vars=()),
-        provider,
-        {"provider": provider},
-        placeholder,
-        f"https://{provider}.test/v1",
-        "model-x",
-    )
-    assert (
-        result["credential_kind"],
-        result["provider"],
-        result["base_url"],
-        result["api_mode"],
-    ) == (expected, provider, f"https://{provider}.test/v1", "chat_completions")
+def test_local_key_origin(runtime_home, monkeypatch, provider, placeholder):
+    write_config(runtime_home, {"provider": provider, "default": "model-x"})
+    for name in ("ACTUAL_API_KEY", "LM_STUDIO_API_KEY", "LMSTUDIO_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ACTUAL_BASE_URL", rp.auth_mod.DEFAULT_ACTUAL_LOCAL_BASE_URL)
+    if provider == "llamacpp":
+        monkeypatch.setattr(
+            "hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+            lambda **_: {"base_url": "http://localhost:8765/v1", "api_key": ""},
+        )
+    for key, kind in ((None, "no_auth"), (placeholder, "unknown")):
+        url = "https://remote.invalid/v1" if key and provider != "llamacpp" else None
+        result = rp.resolve_runtime_provider(
+            requested=provider, explicit_api_key=key, explicit_base_url=url
+        )
+        assert result["api_key"] == placeholder
+        assert result["credential_kind"] == kind
+        if url:
+            assert result["provider"] == provider and result["base_url"] == url
 
 
 def test_minimax_oauth_rung_keeps_oauth_provenance(runtime_home, monkeypatch):

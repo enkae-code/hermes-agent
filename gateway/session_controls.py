@@ -578,8 +578,6 @@ class AuthorityConnection:
         locked = params.get('fallback') == 'none'
         if locked and not self.authority.allow_route_lock_create:
             raise AuthorityRefusal('route_lock_disabled')
-        if locked and title is not None:
-            raise AuthorityRefusal('route_lock_launch_restricted')
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
         from gateway.session_local_title import resolve_titled_session, title_new_session
@@ -639,12 +637,18 @@ class AuthorityConnection:
                 receipt = ref
                 reserved = await tracked_write(self.authority, partial(
                     commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
-                ref = restore_local_session(self.authority, reserved.binding.session_id)
+                ref = reserved.binding if locked else restore_local_session(self.authority, reserved.binding.session_id)
                 retry = locked and not reserved.created
             else:
                 retry = locked
-                if locked:  # publish a cold retry on the owner loop, after the epoch check
-                    ref = restore_local_session(self.authority, ref.session_id)
+            if locked:
+                from gateway.session_local_recovery import prepare_local_session, publish_local_session
+                sid = ref.session_id
+                prepared = await tracked_write(self.authority, partial(prepare_local_session, self.authority, sid))
+                self.authority._require_admission_open()
+                if self.authority.epoch != epoch:
+                    raise AuthorityRefusal('stale_epoch')
+                ref = publish_local_session(self.authority, sid, prepared)
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
             if not retry and params.get('accept_hooks') is True:
                 from gateway.session_policy import accept_launch_hooks, restore_policy

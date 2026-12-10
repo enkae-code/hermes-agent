@@ -2192,25 +2192,25 @@ def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
             provider=provider_id, code="invalid_provider")
 
     api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
+    credential_kind = "unknown"
     # No-auth LM Studio: a placeholder so runtime / auxiliary_client see the local server as
     # configured. doctor still reports unconfigured because the status path uses the raw secret.
     if not api_key and provider_id == "lmstudio":
-        api_key = LMSTUDIO_NOAUTH_PLACEHOLDER
+        api_key, credential_kind = LMSTUDIO_NOAUTH_PLACEHOLDER, "no_auth"
         key_source = key_source or "default"
 
-    env_url = provider_env_base_url(pconfig)
-    base_url = resolve_provider_base_url(provider_id, api_key, pconfig.inference_base_url, env_url)
+    base_url = resolve_provider_base_url(provider_id, api_key, pconfig.inference_base_url, provider_env_base_url(pconfig))
     # An API-key provider must never hand back an empty base URL (a set-but-empty
     # <PROVIDER>_BASE_URL env override otherwise wedges chat inference).
     if not _nonempty_str(base_url):
         base_url = pconfig.inference_base_url
 
     if not api_key and provider_id == "actual" and is_actual_local_base_url(base_url):
-        api_key = ACTUAL_LOCAL_NOAUTH_PLACEHOLDER
+        api_key, credential_kind = ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, "no_auth"
         key_source = key_source or "local-offline"
     return {
         "provider": provider_id, "api_key": api_key, "base_url": base_url.rstrip("/"),
-        "source": key_source or "default"}
+        "source": key_source or "default", "credential_kind": credential_kind}
 
 
 def resolve_external_process_provider_credentials(provider_id: str, *, login: Literal["peek", "select"] = "peek") -> dict[str, Any]:

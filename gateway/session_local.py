@@ -271,7 +271,7 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
             saved = restore_policy(store.bindings.receipt(sid).policy)
             if saved.route_lock_json is None and receipt['policy'].get('route_lock_json') is None:
                 _check_retry_key(authority, saved, None if owner_key else key)
-            return _reserve_local_session(store, epoch, receipt, owner)
+            return _reserve_local_session(store, epoch, receipt, owner, existing=True)
         if key is None and not private:
             return _reserve_local_session(store, epoch, receipt, owner)
         from contextlib import ExitStack
@@ -299,10 +299,10 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
             return reserved
 
 
-def _reserve_local_session(store, epoch, receipt, owner):
+def _reserve_local_session(store, epoch, receipt, owner, *, existing=False):
     from gateway.session_policy import created_surface
     from persistence.authority.bindings import NewSessionBinding
-    on_create = getattr(receipt, 'on_create', None)
+    on_create = None if existing else getattr(receipt, 'on_create', None)
     if on_create is not None:
         on_create.read()  # its file read: in the caller's thread, outside the write transaction
     binding = NewSessionBinding(
@@ -410,6 +410,11 @@ def _locked_policy(authority, actor, sid, params, *, client_local, private_secre
     return replace(policy, route_lock_json=seal_route(store, identity, model, runtime))
 
 
+def _alias_request(params):
+    provider = params.get('provider')
+    return dict(params, provider=provider.strip()) if isinstance(provider, str) else params
+
+
 def _retry_request(saved, params, trusted_policy):
     """Undo only owner-stamped alias expansion. Old aliases lacking provenance and internal
     forwarding policies keep their original policy-builder comparison."""
@@ -422,6 +427,7 @@ def _retry_request(saved, params, trusted_policy):
         raise AuthorityRefusal('invalid_params')
     request = json.loads(saved['request_json'])
     if 'model_requested' in request and 'route_derived' in request:
+        params = _alias_request(params)
         request['model'] = request.pop('model_requested')
         for name in request.pop('route_derived'):
             request.pop(name, None)
@@ -530,7 +536,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             import json
             derived = sorted(key for key in ('provider', 'base_url') if key in params and key not in sent)
             policy = replace(policy, request_json=json.dumps(
-                {**json.loads(policy.request_json), 'model_requested': raw_model, 'route_derived': derived},
+                {**_alias_request(json.loads(policy.request_json)), 'model_requested': raw_model, 'route_derived': derived},
                 sort_keys=True))
         marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:

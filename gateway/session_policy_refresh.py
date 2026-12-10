@@ -146,7 +146,7 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     stored = store.bindings.receipt(session_id).policy
     old = restore_policy(stored)
     # A bypass launch never reads the profile; cron, Kanban and room routes are not resumed CLI sessions.
-    if old.ignore_user_config or old.source not in SURFACES:
+    if old.route_lock_json is not None or old.ignore_user_config or old.source not in SURFACES:
         return None
     home = store.scope.profile_dir
     terminal = {} if mcp_only or adopt_only else build_profile_terminal_scope(home)
