@@ -23,9 +23,13 @@ def _env(home, n):
     (home / '.env').write_text(f'P5_ENDPOINT=http://endpoint-{n}.invalid/v1\nP5_ALIAS_KEY=alias-key-{n}\n')
 
 
-@pytest_asyncio.fixture
-async def owner(tmp_path, monkeypatch):
+@pytest_asyncio.fixture(params=[False, True], ids=['lock-off', 'lock-on'])
+async def owner(tmp_path, monkeypatch, request):
+    from functools import partial
+    from gateway import session_authority
     from hermes_cli import model_switch
+    monkeypatch.setattr(session_authority, 'SessionAuthority', partial(
+        session_authority.SessionAuthority, allow_route_lock_create=request.param))
     monkeypatch.setattr(model_switch, 'DIRECT_ALIASES', {})
     for name in ('P5_ENDPOINT', 'P5_ALIAS_KEY'):
         monkeypatch.delenv(name, raising=False)

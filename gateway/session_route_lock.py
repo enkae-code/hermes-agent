@@ -20,26 +20,18 @@ _KEY_FILE = "route-lock.key"
 class _CreateSlot:
     def __init__(self):
         self.commit = threading.Lock()
-        self.key = self.owner_request = None
+        self.locked = weakref.WeakValueDictionary()
+        self.locked_winner = False
 
 
 _SLOTS = weakref.WeakValueDictionary()
 _SLOTS_LOCK = threading.Lock()
 
 
-def stage_launch(authority, sid, policy, key, private, owner_key, client_request):
-    """Share a key claim between live attempts, never the editor or the loser's private config.
-    Only staged receipts retain the slot, so an abandoned create leaves no owner state."""
-    from gateway.session_policy import same_launch_key
+def create_slot(authority, sid):
+    """Serialize publication for this session only; launch keys outlive staged receipts."""
     with _SLOTS_LOCK:
-        slot = _SLOTS.setdefault((id(authority), sid), _CreateSlot())
-        key = same_launch_key(slot.key, slot.owner_request, policy, key, owner_key, client_request)
-        if key is not None and slot.key is None:
-            slot.key = key
-            if owner_key:
-                slot.owner_request = {k: getattr(policy, k) for k in (
-                    'request_json', 'client_env_json', 'client_env_rules_json')}
-    return slot, authority, key, private, owner_key
+        return _SLOTS.setdefault((id(authority), sid), _CreateSlot())
 
 
 def _canonical(value):

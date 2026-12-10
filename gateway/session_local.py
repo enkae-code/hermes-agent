@@ -256,15 +256,13 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
     before the row is visible, so no reader lazy-loads around it, and stays only when this write created the
     session: an exact retry, a refused or a losing attempt withdraws its own snapshot. *owner* is the owner rule a
     legacy adoption's arm reads the old row by."""
-    pending = getattr(receipt, 'pending_launch', None)
-    if pending is None:
+    slot = getattr(receipt, 'create_slot', None)
+    with slot.commit if slot else nullcontext():
         _check_staged_lock(store, epoch, receipt)
-        return _reserve_local_session(store, epoch, receipt, owner)
-    slot, authority, key, private, owner_key = pending
-    # Serialize only same-session commits, never provider selection. A losing contender still
-    # passes the store's transactional identity check, but cannot install its editor or secrets.
-    with slot.commit:
-        _check_staged_lock(store, epoch, receipt)
+        pending = getattr(receipt, 'pending_launch', None)
+        if pending is None:
+            return _reserve_local_session(store, epoch, receipt, owner, existing=bool(slot and slot.locked_winner))
+        authority, key, private, owner_key = pending
         sid = receipt['session_id']
         from gateway.session_policy import bind_launch_key, restore_policy
         if store.sessions.get(sid) is not None:
@@ -272,30 +270,41 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
             if saved.route_lock_json is None and receipt['policy'].get('route_lock_json') is None:
                 _check_retry_key(authority, saved, None if owner_key else key)
             return _reserve_local_session(store, epoch, receipt, owner, existing=True)
-        if key is None and not private:
-            return _reserve_local_session(store, epoch, receipt, owner)
         from contextlib import ExitStack
         from dataclasses import asdict
         from gateway.session_local_mcp import PRIVATE_KEY, session_scope
         with ExitStack() as rollback:
             if PRIVATE_KEY in private:
                 scope = session_scope(authority, sid)
+                previous = getattr(authority, '_local_editor_mcp', {}).get(scope)
                 def discard_editor():
-                    getattr(authority, '_local_editor_mcp', {}).pop(scope, None)
+                    if previous is None:
+                        getattr(authority, '_local_editor_mcp', {}).pop(scope, None)
+                    else:
+                        authority._local_editor_mcp[scope] = previous
                     getattr(authority, '_editor_mcp_held', {}).pop(scope, None)
                 rollback.callback(discard_editor)
-            policy = bind_launch_key(authority, sid, restore_policy(receipt['policy']), key,
-                                     config_secrets=private, owner_key=owner_key, client_request=receipt.client_request)
+            policy = restore_policy(receipt['policy'])
+            if key is not None or private:
+                policy = bind_launch_key(authority, sid, policy, key, config_secrets=private,
+                                         owner_key=owner_key, client_request=receipt.client_request)
             if policy.config_secret_ref is not None:
                 rollback.callback(authority._local_config_secrets.pop, policy.config_secret_ref, None)
-            if policy.credential_ref is not None:
-                ref = policy.credential_ref.partition('#')[0]
-                rollback.callback(authority._local_launch_keys.pop, ref, None)
-                rollback.callback(authority._local_owner_key_requests.pop, ref, None)
+
             receipt['policy'] = asdict(policy)
             reserved = _reserve_local_session(store, epoch, receipt, owner)
             if reserved.created:
                 rollback.pop_all()
+                if policy.route_lock_json is not None:
+                    slot.locked_winner = True
+                    # Even an abandoned unlocked stage may have claimed this session's key.
+                    ref = f'{authority.instance_id}:{epoch}:{sid}'
+                    getattr(authority, '_local_launch_keys', {}).pop(ref, None)
+                    getattr(authority, '_local_owner_key_requests', {}).pop(ref, None)
+                    if not policy.editor_mcp_json:
+                        scope = session_scope(authority, sid)
+                        getattr(authority, '_local_editor_mcp', {}).pop(scope, None)
+                        getattr(authority, '_editor_mcp_held', {}).pop(scope, None)
             return reserved
 
 
@@ -492,7 +501,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     request_id = _admit_create_request(authority, actor, params, client_local, trusted_policy, trusted_secrets, skills_prompt)
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
     from gateway.session_policy import bind_launch_key, restore_policy
-    from gateway.session_route_lock import check_create_retry
+    from gateway.session_route_lock import check_create_retry, create_slot
     from gateway.session_contract import SessionRef
     from gateway.session_local_recovery import restore_local_session
     from persistence.authority.bindings import local_session_id
@@ -502,6 +511,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     client_key = params.get('api_key')  # the client's own; an alias's key is the owner's expansion
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     store = authority_persistence(authority)
+    slot = create_slot(authority, sid) if getattr(authority, 'allow_route_lock_create', False) else None
     saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
     if saved is not None:
         original = restore_policy(saved.policy)
@@ -573,14 +583,6 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     if warning := project_plugins_warning(policy):
         logger.warning('session %s: %s', sid, warning)
     client_request = {k: params[k] for k in ('client_env',) if k in params}
-    pending = None
-    if getattr(authority, 'allow_route_lock_create', False):
-        from gateway.session_route_lock import stage_launch
-        pending = stage_launch(authority, sid, policy, params.get('api_key'), private_secrets,
-                               client_key is None, client_request)
-    else:
-        policy = bind_launch_key(authority, sid, policy, params.get('api_key'), config_secrets=private_secrets,
-                                 owner_key=client_key is None, client_request=client_request)
     from gateway.session_local_recovery import local_source
     source = local_source(authority, sid, actor.subject)
     route = authority.runner.session_store._generate_session_key(source)
@@ -589,16 +591,26 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     now = _now()
     entry = SessionEntry(route, sid, now, now, origin=source, platform=Platform.LOCAL)
     # Prefill is read now, at creation (main's CLI: at startup), and held only if this attempt commits.
+    from gateway.session_local_mcp import PRIVATE_KEY
     from gateway.session_worker_construct import stage_session_prefill
-    staged = stage_session_prefill(authority, policy, {
-        'profile_id': authority.profile_id, 'principal_id': actor.subject, 'request_id': request_id,
-        'session_id': sid, 'route': route, 'entry': entry.to_dict(), 'policy': asdict(policy)})
-    # Owner memory, never stored: an overlapping create's commit judges this request's own map by the
-    # winner's committed rules, as a sequential retry is.
-    staged.client_request = client_request
-    staged.pending_launch = pending
-    if policy.route_lock_json is not None:
-        staged.lock_origin = authority.epoch, source.to_dict()
+    with slot.commit if slot else nullcontext():
+        key = params.get('api_key')
+        locked = 'fallback' in params
+        committed = slot is not None and slot.locked_winner
+        # An actual competing lock (not the feature switch) postpones editor discovery.
+        defer = locked or committed or (slot is not None and bool(slot.locked) and PRIVATE_KEY in private_secrets)
+        if not locked and not committed:
+            policy = bind_launch_key(authority, sid, policy, key, config_secrets=None if defer else private_secrets,
+                                     owner_key=client_key is None, client_request=client_request)
+        staged = stage_session_prefill(authority, policy, {
+            'profile_id': authority.profile_id, 'principal_id': actor.subject, 'request_id': request_id,
+            'session_id': sid, 'route': route, 'entry': entry.to_dict(), 'policy': asdict(policy)})
+        staged.client_request = client_request
+        staged.create_slot = slot
+        staged.pending_launch = (authority, key, private_secrets, client_key is None) if defer else None
+        if locked:
+            staged.lock_origin = authority.epoch, source.to_dict()
+            slot.locked[id(staged)] = staged
     return staged
 
 

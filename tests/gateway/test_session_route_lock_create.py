@@ -1049,6 +1049,39 @@ def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
     assert db.sessions.count_sessions() == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize("locked_wins", [True, False])
+async def test_flip_after_unlocked_key_staging_keeps_only_winners_key(route_owner, admission_profile, locked_wins,
+                                                                      monkeypatch):
+    from gateway.session_local import commit_local_session
+    from tools.mcp import manager
+
+    admission_profile()
+    authority = route_owner.authority
+    params = route_owner.params(request_id="flip", source="acp")
+    servers = [{"name": "fixture", "command": "fixture", "args": [], "env": []}]
+    discovery = Mock(return_value=None)
+    monkeypatch.setattr(manager, "register_mcp_servers", discovery)
+    plain = stage_local_session(authority, route_owner.remote.actor,
+                                dict(params, api_key="fixture-key", editor={"mcp_servers": servers}), client_local=True)
+    discovery.assert_called_once()
+    assert list(authority._local_launch_keys.values()) == ["fixture-key"]
+    locked = stage_local_session(authority, route_owner.remote.actor, dict(params, fallback="none"), client_local=True)
+    winner, loser = (locked, plain) if locked_wins else (plain, locked)
+    db = authority.persistence
+    saved = commit_local_session(db, epoch=authority.epoch, receipt=winner)
+    assert saved.created
+    expected = [] if locked_wins else ["fixture-key"]
+    assert list(getattr(authority, '_local_launch_keys', {}).values()) == expected
+    with pytest.raises(AuthorityRefusal, match="admission_conflict"):
+        commit_local_session(db, epoch=authority.epoch, receipt=loser)
+    assert db.bindings.receipt(winner['session_id']) == saved.binding
+    assert list(getattr(authority, '_local_launch_keys', {}).values()) == expected
+    assert list(authority._local_editor_mcp.values()) == ([] if locked_wins else [servers])
+    discovery.assert_called_once()
+
+
 async def _cold_create(owner, saved, params):
     fresh = _retry_authority(owner.home, owner.authority.instance_id)
     assert saved.session_id not in fresh.sessions
