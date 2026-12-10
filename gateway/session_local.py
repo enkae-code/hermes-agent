@@ -258,6 +258,7 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
     legacy adoption's arm reads the old row by."""
     from gateway.session_policy import created_surface
     from persistence.authority.bindings import NewSessionBinding
+    _check_staged_lock(store, epoch, receipt)
     on_create = getattr(receipt, 'on_create', None)
     if on_create is not None:
         on_create.read()  # its file read: in the caller's thread, outside the write transaction
@@ -303,11 +304,40 @@ def staged_creation_follows(authority, actor, request_id):
     return isinstance(request, dict) and request.get('follow_profile_config') is True
 
 
-def _stage_locked_session(authority, actor, params, *, client_local):
+def _check_staged_lock(store, epoch, receipt):
+    """Recheck the staged identity before any prefill read or reservation; never re-resolve the key."""
+    from gateway.session_route_lock import checked_lock, verify_seal
+    from persistence.authority.bindings import local_session_id
+    policy = receipt['policy']
+    try:
+        lock = checked_lock(policy.get('route_lock_json'), json.loads(policy['request_json']), policy['model'])
+        staged = getattr(receipt, 'lock_origin', None)
+        if lock is None and staged is None:
+            return
+        profile, principal, request, sid, route = identity = [receipt[k] for k in (
+            'profile_id', 'principal_id', 'request_id', 'session_id', 'route')]
+        entry = receipt['entry']
+        if (lock is None or staged != (epoch, entry['origin']) or profile != str(store.scope.profile_dir)
+                or sid != local_session_id(profile, principal, request) or 'legacy_session_id' in receipt
+                or receipt.get('lineage', [sid]) != [sid] or entry['session_id'] != sid or entry['session_key'] != route
+                or policy.get('credential_ref') is not None):
+            raise AuthorityRefusal('storage_unavailable')
+        if store.runtime.current_epoch() != epoch:
+            raise AuthorityRefusal('stale_epoch')
+        verify_seal(store, identity, lock)
+    except AuthorityRefusal:
+        raise
+    except (KeyError, TypeError, ValueError):
+        raise AuthorityRefusal('storage_unavailable') from None
+
+
+def _locked_policy(authority, actor, params, *, client_local, private_secrets):
     """Read the owner route once, outside the reservation transaction and before any launch binding."""
     from dataclasses import replace
     from gateway.session_policy import build_policy
     from gateway.session_worker_construct import route_runtime
+    from gateway.session_local_recovery import local_source
+    from gateway.session_route_lock import seal_route
     from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.runtime_provider import static_openrouter_model
     from persistence.authority.bindings import local_session_id
@@ -319,24 +349,29 @@ def _stage_locked_session(authority, actor, params, *, client_local):
     store = authority_persistence(authority)
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     if store.sessions.get(sid) is not None:
-        raise AuthorityRefusal('admission_conflict')  # no stored lock can exist before 1b3
+        raise AuthorityRefusal('admission_conflict')
     home = store.scope.profile_dir
+    if str(home) != authority.profile_id:
+        raise AuthorityRefusal('storage_unavailable')
     with profile_env_scope(home):
         try:
             config = load_user_config_effective(home / 'config.yaml', fail_closed=True)
             model = static_openrouter_model(config)
         except Exception:
             raise AuthorityRefusal('route_lock_unsupported', field='fallback') from None
-        policy = build_policy(params, config, private_secrets={}, workspace_posture=True, client_local=client_local)
+        policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True, client_local=client_local)
         policy = replace(policy, model=model)
         try:
-            route_runtime(policy, config, policy.model, None, static_admission=True)
+            runtime, _ = route_runtime(policy, config, policy.model, None, static_admission=True)
         except Exception:
             raise AuthorityRefusal('route_lock_unsupported', field='fallback') from None
     authority._require_admission_open()
     if store.runtime.current_epoch() != authority.epoch:
         raise AuthorityRefusal('stale_epoch')
-    raise AuthorityRefusal('route_lock_receipt_unavailable', field='fallback')  # 1b3 replaces this refusal
+    source = local_source(authority, sid, actor.subject)
+    route = authority.runner.session_store._generate_session_key(source)
+    identity = [authority.profile_id, actor.subject, request_id, sid, route]
+    return replace(policy, route_lock_json=seal_route(store, identity, model, runtime))
 
 
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
@@ -366,13 +401,14 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
                 or params.get('source') == 'a2a' or any(params.get(name) is True for name in
                    ('accept_hooks', 'safe_mode', 'ignore_user_config', 'follow_profile_config'))):
             raise AuthorityRefusal('route_lock_launch_restricted')
-        return _stage_locked_session(authority, actor, params, client_local=client_local)
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
     from gateway.run import _resolve_gateway_model
     from dataclasses import replace
     private_secrets = dict(trusted_secrets or {})
     client_key = params.get('api_key')  # the client's own; an alias's key is the owner's expansion
-    if trusted_policy is not None:
+    if 'fallback' in params:
+        policy = _locked_policy(authority, actor, params, client_local=client_local, private_secrets=private_secrets)
+    elif trusted_policy is not None:
         policy = trusted_policy
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
@@ -419,7 +455,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     from gateway.session_policy import bind_launch_key, restore_policy, launch_key
     store = authority_persistence(authority)
-    if store.sessions.get(sid) is not None:
+    if 'fallback' not in params and store.sessions.get(sid) is not None:
         saved = store.bindings.receipt(sid)
         original = restore_policy(saved.policy)
         from session_rules.local_create import same_create_retry
@@ -471,6 +507,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     # Owner memory, never stored: an overlapping create's commit judges this request's own map by the
     # winner's committed rules, as a sequential retry is.
     staged.client_request = client_request
+    if policy.route_lock_json is not None:
+        staged.lock_origin = authority.epoch, source.to_dict()
     return staged
 
 

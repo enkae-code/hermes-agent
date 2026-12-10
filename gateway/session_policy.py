@@ -168,6 +168,7 @@ class LocalSessionPolicy:
     # An ACP session's edit approval (``session.mutate edit_policy``; main's ACP modes): ``ask`` (Default),
     # ``workspace_session`` (Accept Edits) or ``session`` (Don't Ask). Sensitive paths always ask.
     edit_approval_policy: str = 'ask'
+    route_lock_json: str | None = None
 
     def client_env(self):
         return None if self.client_env_json is None else json.loads(self.client_env_json)
@@ -1167,6 +1168,9 @@ def restore_policy(data):
                 raise _policy_refused(name, 'the stored policy object is not valid JSON') from exc
             if not isinstance(value, dict):
                 raise _policy_refused(name, 'the stored policy object is not a JSON object')
+            if name == 'request_json':
+                from gateway.session_route_lock import checked_lock
+                checked_lock(policy.route_lock_json, value, policy.model)
         terminal = json.loads(policy.terminal_json)
         if terminal_uses_host_cwd(terminal) and terminal.get('TERMINAL_CWD') != policy.cwd:
             raise _policy_refused('terminal_json', 'TERMINAL_CWD does not match the stored cwd')

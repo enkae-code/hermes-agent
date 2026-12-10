@@ -2,10 +2,12 @@
 
 import asyncio
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hmac
 import json
 from pathlib import Path
 import socket
+import stat
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock
@@ -33,6 +35,7 @@ class RouteOwner:
     remote: AuthorityConnection
     ws: WebSocketTestSession
     calls: dict
+    frames: list = field(default_factory=list)
 
     def params(self, **fields):
         return {"source": "cli", "cwd": str(self.home), "toolsets": [], **fields}
@@ -44,6 +47,7 @@ class RouteOwner:
         self.ws.send_json(frame)
         while True:
             reply = self.ws.receive_json()
+            self.frames.append(reply)
             if "id" in reply:
                 assert reply["id"] == frame["id"]
                 return reply
@@ -194,7 +198,7 @@ async def test_locked_create_is_disabled_and_unadvertised(route_owner):
     assert (await owner.refused("invalid_params", fallback=None, title=""))[
         "field"
     ] == "fallback"
-    for field in (
+    for name in (
         "client",
         "credential_kind",
         "route_lock_json",
@@ -202,8 +206,8 @@ async def test_locked_create_is_disabled_and_unadvertised(route_owner):
         "native_bootstrap",
         "allow_route_lock_create",
     ):
-        data = await owner.refused("invalid_params", native=False, **{field: "desktop"})
-        assert field in data["fields"]
+        data = await owner.refused("invalid_params", native=False, **{name: "desktop"})
+        assert name in data["fields"]
     await _assert_unadvertised(owner)
     assert "result" in await owner.rpc("session.create", owner.params())
     counts = owner.counts()
@@ -325,6 +329,9 @@ def admission_profile(route_owner, monkeypatch):
             "OPENROUTER_API_KEY": _KEY,
             **(env or {}),
         }
+        for name, value in values.items():
+            if value is None:
+                monkeypatch.delenv(name, raising=False)  # a previous snapshot may have loaded it
         (route_owner.home / ".env").write_text(
             "".join(f"{k}={v}\n" for k, v in values.items() if v is not None)
         )
@@ -455,16 +462,128 @@ async def test_locked_create_refuses_unsupported_without_provider_or_store_work(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_locked_create_admits_only_unpooled_openrouter(
-    route_owner, admission_profile
+async def test_locked_create_freezes_unpooled_openrouter_before_staging(
+    route_owner, admission_profile, monkeypatch
 ):
+    from gateway.session_local_recovery import local_source
+    from hermes_cli.lifecycle import has_hook
+    from persistence.authority.bindings import local_session_id
+    from tui_gateway import git_probe
+
+    owner = route_owner
+    # The CLI banner reads the local git branch; keep Popen trapped for every other subprocess.
+    monkeypatch.setattr(git_probe, 'branch', lambda cwd: '')
     reads = admission_profile()
-    await _check_admission(route_owner, "route_lock_receipt_unavailable")
-    assert route_owner.calls["resolve_runtime_provider"].call_count == 1
-    names = [c.args[0] for c in reads.call_args_list]
-    assert names.count("OPENROUTER_API_KEY") == 1 and "OPENAI_API_KEY" not in names
+    assert not has_hook('on_session_open')
+    params = dict(request_id='fixture-positive', source='acp', toolsets=[], fallback='none',
+                  ignore_rules=True, accept_hooks=False, follow_profile_config=False,
+                  client={'name': 'pagestone', 'version': '0.1.0'})
+    result = (await owner.rpc('session.create', params))['result']
+    sid = result['session_id']
+    db = owner.authority.persistence
+    saved = db.bindings.receipt(sid)
+    assert saved.profile_id == str(owner.home) and saved.request_id == params['request_id']
+    assert saved.principal_id == 'owner'
+    assert sid == local_session_id(saved.profile_id, saved.principal_id, saved.request_id)
+    source = local_source(owner.authority, sid, saved.principal_id)
+    route = owner.authority.runner.session_store._generate_session_key(source)
+    assert saved.route == route and saved.entry['origin'] == source.to_dict()
+    assert saved.current_target == sid and saved.lineage == (sid,) and saved.legacy_session_id is None
+    counts = owner.counts()
+    assert counts['rows'] == counts['routing'] == counts['bindings'] == counts['live'] == 1
+    assert not any(owner.calls[name].called for name in ('run_conversation', 'connect', 'Popen'))
+    assert sum(c.kwargs.get('static_admission') is True for c in owner.calls['resolve_runtime_provider'].call_args_list) == 1
+    assert 'OPENROUTER_API_KEY' in [c.args[0] for c in reads.call_args_list]
+    keyfile = owner.home / 'gateway' / 'route-lock.key'
+    key, metadata = keyfile.read_bytes(), keyfile.stat()
+    assert len(key) == 32 and stat.S_IMODE(metadata.st_mode) == 0o600
+    identity = [str(owner.home), 'owner', saved.request_id, sid, route]
+    values = ['api_key', 'openrouter', 'vendor/model', _URL, 'chat_completions']
+
+    def mac(purpose, value):
+        data = json.dumps([1, purpose, identity, values, value], ensure_ascii=False, separators=(',', ':'))
+        return hmac.digest(key, data.encode(), 'sha256').hex()
+
+    tag = mac('credential', _KEY)
+    expected = dict(zip(('credential_kind', 'provider', 'model', 'endpoint', 'api_mode'), values),
+                    version=1, credential_tag=tag, seal=mac('receipt', tag))
+    assert hmac.compare_digest(saved.policy['route_lock_json'], json.dumps(expected, sort_keys=True, separators=(',', ':')))
+    assert saved.policy['credential_ref'] is None and json.loads(saved.policy['request_json'])['fallback'] == 'none'
+    second = (await owner.rpc('session.create', dict(params, request_id='another')))['result']['session_id']
+    assert db.bindings.receipt(second).policy['route_lock_json'] != saved.policy['route_lock_json']
+    assert keyfile.stat().st_ino == metadata.st_ino and hmac.compare_digest(keyfile.read_bytes(), key)
+    plain = {k: v for k, v in params.items() if k != 'fallback'}
+    unlocked = (await owner.rpc('session.create', dict(plain, request_id='unlocked')))['result']['session_id']
+    original = db.bindings.receipt(unlocked).policy
+    assert original.get('route_lock_json') is None and 'fallback' not in json.loads(original['request_json'])
     admission_profile({"base_url": _URL}, env={"OPENROUTER_BASE_URL": None})
     await _check_admission(route_owner, "route_lock_unsupported")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route_owner', [True], indirect=True)
+async def test_locked_create_never_echoes_credential_material(route_owner, admission_profile, caplog):
+    owner = route_owner
+    reads = admission_profile()
+    caplog.set_level('DEBUG')
+    canary = 'fixture-provider-exception-canary'
+    private = (_KEY, canary, 'fixture-userinfo', 'fixture-query', 'fixture-command')
+
+    def broken(name):
+        if name == 'OPENROUTER_API_KEY':
+            raise RuntimeError(f'{canary}: https://fixture-userinfo@invalid/?fixture-query fixture-command')
+        return DEFAULT
+
+    reads.side_effect = broken
+    before = owner.counts()
+    error = (await owner.rpc('session.create', owner.params(request_id='bad', fallback='none')))['error']
+    assert owner.counts() == before
+    assert error['data'] == {'reason': 'route_lock_unsupported', 'field': 'fallback'}
+    reads.side_effect = None
+    for fields in ({'fallback': 'none'}, {}):
+        if not fields:
+            assert 'OPENROUTER_API_KEY' not in caplog.text
+            # Ordinary unlocked inventory walks credentials; use a keyless fake provider as its control.
+            admission_profile({'provider': 'custom', 'base_url': 'http://fake.invalid/v1'},
+                              env={'OPENROUTER_API_KEY': None, 'OPENROUTER_BASE_URL': None})
+        result = (await owner.rpc('session.create', owner.params(request_id='locked' if fields else 'plain', **fields)))['result']
+        sid = result['session_id']
+        info = (await owner.rpc('session.info', {'session_id': sid}))['result']
+        assert info['launch_request']['source'] == 'cli'
+        assert info['launch_request'].get('fallback') == fields.get('fallback')
+        if fields:
+            assert info['tool_availability'] == {'unavailable_toolsets': [], 'lazy_tools': [], 'disabled_tools': []}
+            assert info['tool_availability_warnings'] == []
+        else:
+            assert info['tool_availability']['unavailable_toolsets']
+    bindings = owner.authority.persistence.bindings
+    receipts = [bindings.receipt(s) for s in bindings.local_session_ids()]
+    locked, = [b for b in receipts if b.request_id == 'locked']
+    lock = json.loads(locked.policy['route_lock_json'])
+    public = repr(owner.frames) + caplog.text
+    outside_lock = repr(receipts).replace(repr(locked.policy['route_lock_json']), '')
+    assert all(lock[name] not in public + outside_lock for name in ('credential_tag', 'seal'))
+    assert not any(word in public + repr(receipts) for word in private)
+    # Only the unlocked banner may name a credential source in its own diagnostic log.
+    assert 'OPENROUTER_API_KEY' not in repr(owner.frames) + repr(receipts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route_owner', [True], indirect=True)
+async def test_symlinked_route_lock_key_refuses_before_commit(route_owner, admission_profile):
+    admission_profile()
+    owner = route_owner
+    target = owner.home / 'other-key'
+    target.write_bytes(b'x' * 32)
+    target.chmod(0o600)
+    key = owner.home / 'gateway' / 'route-lock.key'
+    key.parent.mkdir(exist_ok=True)
+    key.symlink_to(target)
+    before = owner.counts()
+    reply = await owner.rpc('session.create', owner.params(request_id='symlink', fallback='none'))
+    assert owner.counts() == before
+    assert reply['error']['data']['reason'] == 'storage_unavailable'
+    assert key.is_symlink() and target.read_bytes() == b'x' * 32
 
 
 @pytest.mark.asyncio

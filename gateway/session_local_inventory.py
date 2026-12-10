@@ -279,12 +279,17 @@ def session_inventory(authority, policy, agent, cwd):
                 except Exception:  # health: allow BLE001 -- main's suppress: the banner shows no tools, not an error
                     logger.warning("session inventory: tool snapshot failed", exc_info=True)
         info["enabled_toolsets"] = sorted(enabled)
-        with contextlib.suppress(Exception):
-            # The classic CLI banner colours lazy (yellow) / disabled (red) tools from this.
-            from hermes_cli.banner import compute_toolset_availability
-            info["tool_availability"] = compute_toolset_availability(enabled)
+        locked = policy is not None and policy.route_lock_json is not None
+        if locked:
+            # Classic CLI banner colours alone probe every toolset's credentials (video → OpenRouter pool logs the env name).
+            info["tool_availability"] = {"unavailable_toolsets": [], "lazy_tools": [], "disabled_tools": []}
+        else:
+            with contextlib.suppress(Exception):
+                from hermes_cli.banner import compute_toolset_availability
+                info["tool_availability"] = compute_toolset_availability(enabled)
         if policy is not None and policy.source == "cli":
-            info.update(_cli_startup_notices(enabled), unknown_toolsets=_unknown_toolsets(enabled, config))
+            notices = {"tool_availability_warnings": []} if locked else _cli_startup_notices(enabled)
+            info.update(notices, unknown_toolsets=_unknown_toolsets(enabled, config))
         with contextlib.suppress(Exception):
             if policy is not None and policy.source == "cli":
                 info["skills"] = _cli_skills()
