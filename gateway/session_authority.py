@@ -174,7 +174,9 @@ async def keyed_turn(table, key, *, queued=None):
 
 
 class SessionAuthority:
-    def __init__(self, runner, *, profile_id, instance_id, epoch, persistence):
+    def __init__(self, runner, *, profile_id, instance_id, epoch, persistence,
+                 allow_route_lock_create=False):
+        self.allow_route_lock_create = allow_route_lock_create is True
         self.runner = runner
         self.profile_id = profile_id
         self.instance_id = instance_id

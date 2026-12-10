@@ -166,6 +166,25 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
 _TEARDOWNS: set = set()  # running connection teardowns; one whose caller was cancelled has no other owner
 
 
+def _validate_locked_create(connection, params, title):
+    if connection.actor.profile_id != connection.authority.profile_id:
+        raise AuthorityRefusal('profile_mismatch')
+    if 'session:create' not in connection.actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    if not connection.native_owner:
+        raise AuthorityRefusal('route_lock_owner_required')
+    if title is not None or 'title' in params or 'hidden' in params:
+        raise AuthorityRefusal('route_lock_launch_restricted')
+    if params.get('skills'):
+        raise AuthorityRefusal('route_lock_launch_restricted')
+    if any(params.get(name) is not None for name in
+           ('provider', 'model', 'base_url', 'api_key', 'client_env')):
+        raise AuthorityRefusal('route_lock_launch_restricted')
+    if params.get('accept_hooks') is True:
+        raise AuthorityRefusal('route_lock_launch_restricted')
+    raise AuthorityRefusal('route_lock_unavailable')
+
+
 def _log_abandoned_teardown(task):
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
@@ -554,6 +573,12 @@ class AuthorityConnection:
         return await readiness(self.authority, self.actor, params, runtime=True)
 
     async def create(self, ref, params):
+        if 'fallback' in params and params['fallback'] != 'none':
+            raise AuthorityRefusal('invalid_params', field='fallback')
+        if params.get('fallback') == 'none':
+            if not self.authority.allow_route_lock_create:
+                raise AuthorityRefusal('route_lock_disabled')
+            return await self._create(params, None)
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
         if title is None:
@@ -567,6 +592,13 @@ class AuthorityConnection:
             return await self._create(params, title)
 
     async def _create(self, params, title):
+        if 'fallback' in params and params['fallback'] != 'none':
+            raise AuthorityRefusal('invalid_params', field='fallback')
+        locked = params.get('fallback') == 'none'
+        if locked and not self.authority.allow_route_lock_create:
+            raise AuthorityRefusal('route_lock_disabled')
+        if locked:
+            _validate_locked_create(self, params, title)
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
         from gateway.session_local_title import resolve_titled_session, title_new_session
@@ -618,6 +650,7 @@ class AuthorityConnection:
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
         return await self.resume(ref, {})
+
 
     async def ping(self, ref, params):
         if not self.actor.capabilities:

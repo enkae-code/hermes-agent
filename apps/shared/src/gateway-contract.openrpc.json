@@ -8981,6 +8981,19 @@
             "default": null,
             "title": "Request Id"
           },
+          "fallback": {
+            "anyOf": [
+              {
+                "const": "none",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fallback"
+          },
           "source": {
             "default": "cli",
             "enum": [

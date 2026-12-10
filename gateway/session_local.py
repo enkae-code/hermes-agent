@@ -315,6 +315,21 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         raise AuthorityRefusal('profile_mismatch')
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
+    if 'fallback' in params:
+        if params['fallback'] != 'none':
+            raise AuthorityRefusal('invalid_params', field='fallback')
+        if not getattr(authority, 'allow_route_lock_create', False):
+            raise AuthorityRefusal('route_lock_disabled')
+        if not client_local:
+            raise AuthorityRefusal('route_lock_owner_required')
+        if any(name in params for name in ('title', 'hidden')) or params.get('skills'):
+            raise AuthorityRefusal('route_lock_launch_restricted')
+        if any(params.get(name) is not None for name in
+               ('provider', 'model', 'base_url', 'api_key', 'client_env')):
+            raise AuthorityRefusal('route_lock_launch_restricted')
+        if params.get('accept_hooks') is True:
+            raise AuthorityRefusal('route_lock_launch_restricted')
+        raise AuthorityRefusal('route_lock_unavailable')
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
     from gateway.run import _resolve_gateway_model
     from dataclasses import replace
