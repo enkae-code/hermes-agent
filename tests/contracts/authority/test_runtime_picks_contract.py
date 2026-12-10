@@ -148,7 +148,7 @@ def _local(store, request_id: str = "create-1") -> str:
     sid = str(local_session_id(store.owner_profile, "p", request_id))
     store.sessions.create(NewSession(session_id=sid, source="tui"))
     store.runtime.seed_local_receipt(sid, {"session_id": sid, "profile_id": store.owner_profile, "principal_id": "p", "request_id": request_id, "route": "agent:main:local:" + sid,
-                                    "entry": {"session_id": sid}, "lineage": [sid], "policy": {"model": "m1", "config_json": "{}", "cwd": "/w"}})
+                                    "entry": {"session_id": sid}, "lineage": [sid], "policy": {"model": "m1", "config_json": "{}", "request_json": "{}", "cwd": "/w"}})
     return sid
 
 
@@ -176,7 +176,7 @@ def test_commit_refreshed_policy_compares_the_policy_and_the_generation(backend,
     store = backend.open(scope_a)
     epoch = store.runtime.begin_epoch(instance_id="instance-pick")
     sid = _local(store)
-    old = {"model": "m1", "config_json": "{}", "cwd": "/w"}
+    old = {"model": "m1", "config_json": "{}", "request_json": "{}", "cwd": "/w"}
     new = {**old, "model": "m2"}
     with pytest.raises(FenceStale) as moved:
         store.runtime.commit_refreshed_policy(epoch, session_id=sid, old={**old, "model": "x"}, new=new, generation=0)

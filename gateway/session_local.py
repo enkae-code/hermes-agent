@@ -378,6 +378,7 @@ def _check_staged_lock(store, epoch, receipt):
 def _locked_policy(authority, actor, sid, params, *, client_local, private_secrets):
     """Read the owner route once, outside the reservation transaction and before any launch binding."""
     from dataclasses import replace
+    from hermes_yaml import YAMLError
     from gateway.session_policy import build_policy
     from gateway.session_worker_construct import route_runtime
     from gateway.session_local_recovery import local_source
@@ -392,13 +393,13 @@ def _locked_policy(authority, actor, sid, params, *, client_local, private_secre
         try:
             config = load_user_config_effective(home / 'config.yaml', fail_closed=True)
             model = static_openrouter_model(config)
-        except Exception:
+        except (OSError, TypeError, ValueError, RuntimeError, YAMLError):
             raise AuthorityRefusal('route_lock_unsupported', field='fallback') from None
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True, client_local=client_local)
         policy = replace(policy, model=model)
         try:
             runtime, _ = route_runtime(policy, config, policy.model, None, static_admission=True)
-        except Exception:
+        except (OSError, TypeError, ValueError, RuntimeError, LookupError, AttributeError):
             raise AuthorityRefusal('route_lock_unsupported', field='fallback') from None
     authority._require_admission_open()
     if store.runtime.current_epoch() != authority.epoch:
@@ -460,6 +461,20 @@ def _check_locked_launch(authority, params, client_local, trusted_policy, truste
         raise AuthorityRefusal('route_lock_launch_restricted')
 
 
+def _admit_create_request(authority, actor, params, client_local, trusted_policy, trusted_secrets, skills_prompt):
+    if actor.profile_id != authority.profile_id:
+        raise AuthorityRefusal('profile_mismatch')
+    if 'session:create' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    if 'fallback' in params:
+        _check_locked_launch(authority, params, client_local, trusted_policy, trusted_secrets, skills_prompt)
+    request_id = params.get('request_id', None if 'fallback' in params else uuid.uuid4().hex)
+    if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
+        raise AuthorityRefusal('invalid_params', field='request_id')
+    authority._require_admission_open()
+    return request_id
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                         client_local=False, desktop_local=False, defer_restore=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
@@ -468,12 +483,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     ticket minted over the private control socket), never a value the client sends. ``desktop_local``:
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
     records it so its turns run as work for the local Desktop (``session_policy.local_desktop_turn``)."""
-    if actor.profile_id != authority.profile_id:
-        raise AuthorityRefusal('profile_mismatch')
-    if 'session:create' not in actor.capabilities:
-        raise AuthorityRefusal('permission_denied')
-    if 'fallback' in params:
-        _check_locked_launch(authority, params, client_local, trusted_policy, trusted_secrets, skills_prompt)
+    request_id = _admit_create_request(authority, actor, params, client_local, trusted_policy, trusted_secrets, skills_prompt)
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
     from gateway.session_policy import bind_launch_key, restore_policy
     from gateway.session_route_lock import check_create_retry
@@ -484,10 +494,6 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     from dataclasses import replace
     private_secrets = dict(trusted_secrets or {})
     client_key = params.get('api_key')  # the client's own; an alias's key is the owner's expansion
-    request_id = params.get('request_id', None if 'fallback' in params else uuid.uuid4().hex)
-    if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
-        raise AuthorityRefusal('invalid_params', field='request_id')
-    authority._require_admission_open()
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     store = authority_persistence(authority)
     saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None

@@ -62,7 +62,7 @@ def _local(store, request_id: str = "create-1", **policy) -> str:
     entry = {"session_key": route, "session_id": sid, "created_at": "2026-10-27T09:00:00", "updated_at": "2026-10-27T09:00:00"}
     store.runtime.seed_local_receipt(sid, {"session_id": sid, "profile_id": store.owner_profile, "principal_id": "p", "request_id": request_id,
                                            "route": route, "entry": entry, "lineage": [sid],
-                                           "policy": {"source": "tui", "model": "m1", "config_json": '{"model": {"provider": "p1"}}', "cwd": "/w", **policy}})
+                                           "policy": {"source": "tui", "model": "m1", "config_json": '{"model": {"provider": "p1"}}', "request_json": "{}", "cwd": "/w", **policy}})
     return sid
 
 
@@ -80,7 +80,7 @@ def test_model_commits_the_prepared_policy_and_supersedes_a_deferred_pick(backen
     sid = _local(store)
     key, digest = rt.mutation_receipt_key("p", sid, "d", operation="model", payload={"model": "old"}, expected_revision=0)
     store.runtime.defer_model_pick(epoch, key=key, digest=digest, session_id=sid, pick=rt.DeferredPick("model", "p", "d", {"model": "old"}))
-    policy = {"model": "m2", "config_json": '{"model": {"provider": "p2"}}', "cwd": "/w"}
+    policy = {"model": "m2", "config_json": '{"model": {"provider": "p2"}}', "request_json": "{}", "cwd": "/w"}
     outcome = _commit(store, epoch, sid, rt.ModelPick("m2"), {"policy": policy}, expected_generation=0)
     assert {k: outcome.result[k] for k in ("model", "provider", "execution_generation")} == {"model": "m2", "provider": "p2", "execution_generation": 1}
     assert store.sessions.get(sid).model == "m2" and store.runtime.deferred_pick(sid) is None

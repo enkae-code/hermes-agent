@@ -924,6 +924,12 @@ async def _check_cold_refusal(owner, saved, case):
         original = conn.execute("SELECT value FROM state_meta WHERE key=?", (policy_key(sid),)).fetchone()[0]
     receipt = json.loads(original)
     damaged = receipt["policy"]
+    receipt_edits = {
+        "route": {"route": receipt["route"] + ":other"},
+        "owner": {"principal_id": receipt["principal_id"] + "-other"},
+        "lineage": {"lineage": ["other", sid]},
+    }
+    lock_edits = {"version": {"version": 2}, "kind": {"credential_kind": "other"}}
     if case in {"tag", "seal", "donor-lock"}:
         ticket = authority.runner.session_ticket_store.mint(
             profile_id=authority.profile_id, subject="other-owner", purpose="interactive"
@@ -940,28 +946,29 @@ async def _check_cold_refusal(owner, saved, case):
         field = "credential_tag" if case == "tag" else "seal"
         other = json.loads(donor.policy["route_lock_json"])
         fields = other if case == "donor-lock" else {field: other[field]}
-        damaged["route_lock_json"] = _changed_lock(policy, **fields)
-    elif case in {"version", "kind"}:
-        fields = {"version": 2} if case == "version" else {"credential_kind": "other"}
-        damaged["route_lock_json"] = _changed_lock(policy, **fields)
-    elif case == "marker":
+        lock_edits[case] = fields
+    if case in lock_edits:
+        damaged["route_lock_json"] = _changed_lock(policy, **lock_edits[case])
+    if case in receipt_edits:
+        receipt.update(receipt_edits[case])
+    def drop_marker():
         request = json.loads(damaged["request_json"])
         del request["fallback"]
         damaged["request_json"] = json.dumps(request)
-    elif case == "blob":
-        del damaged["route_lock_json"]
-    elif case == "route":
-        receipt["route"] += ":other"
-    elif case == "frozen-route":
+
+    def custom_provider():
         config = json.loads(damaged["config_json"])
         config["model"]["provider"] = "custom"
         damaged["config_json"] = json.dumps(config)
-    elif case == "owner":
-        receipt["principal_id"] += "-other"
-    elif case == "lineage":
-        receipt["lineage"] = ["other", sid]
-    elif case == "missing-key":
-        (owner.home / "gateway" / "route-lock.key").unlink()
+
+    other_damage = {
+        "marker": drop_marker,
+        "blob": lambda: damaged.pop("route_lock_json"),
+        "frozen-route": custom_provider,
+        "missing-key": (owner.home / "gateway" / "route-lock.key").unlink,
+    }
+    if case in other_damage:
+        other_damage[case]()
     raw = json.dumps(receipt)
     if case == "duplicate-route":
         raw = '{"route":"other",' + raw[1:]  # last-wins would silently recover the valid original

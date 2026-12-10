@@ -640,9 +640,9 @@ class AuthorityConnection:
                 reserved = await tracked_write(self.authority, partial(
                     commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
                 ref = restore_local_session(self.authority, reserved.binding.session_id)
-                retry = not reserved.created
+                retry = locked and not reserved.created
             else:
-                retry = True
+                retry = locked
                 if locked:  # publish a cold retry on the owner loop, after the epoch check
                     ref = restore_local_session(self.authority, ref.session_id)
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.

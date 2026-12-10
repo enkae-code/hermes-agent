@@ -1694,14 +1694,9 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
     try:
         # Do NOT pass HERMES_INFERENCE_PROVIDER as `requested`: it would override persisted config
         # and resurrect stale providers for unpinned jobs.
-        runtime_kwargs = {
-            "requested": requested,
-            # api_mode must derive from the model actually run, not the stale persisted default.
-            "target_model": model,
-        }
-        if job.get("base_url"):  # an accepted loopback alias goes to its configured endpoint (#73694)
-            runtime_kwargs["explicit_base_url"] = _job_args.cron_send_base_url(job.get("provider"), job["base_url"])
-        return resolve_runtime_provider(**runtime_kwargs), model
+        # api_mode derives from the model actually run; accepted loopback aliases use their configured endpoint.
+        return resolve_runtime_provider(requested=requested, target_model=model,
+            explicit_base_url=_job_args.cron_send_base_url(job.get("provider"), job.get("base_url"))), model
     except Exception as resolve_exc:
         # Walk the fallback chain on AuthError AND transient network/DNS failures (e.g. during
         # OAuth refresh); anything else re-raises.

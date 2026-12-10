@@ -123,7 +123,7 @@ def _profile_key(store, *, create=False):
                     pass
             gateway = opened("gateway", dirs, parent=directory)
             info = os.fstat(gateway)
-            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:  # windows-footgun: ok — fcntl import refuses Windows first
                 raise AuthorityRefusal("storage_unavailable")
             fcntl.flock(gateway, fcntl.LOCK_EX if create else fcntl.LOCK_SH)
             try:
@@ -151,7 +151,7 @@ def _profile_key(store, *, create=False):
             if (
                 not stat.S_ISREG(info.st_mode)
                 or stat.S_IMODE(info.st_mode) != 0o600
-                or info.st_uid != os.geteuid()
+                or info.st_uid != os.geteuid()  # windows-footgun: ok — fcntl import refuses Windows first
                 or info.st_nlink != 1
                 or info.st_size != 32
             ):

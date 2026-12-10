@@ -36,7 +36,7 @@ def test_canonical_branch_persists_fork_after_row_id_and_first_branch_message_ac
             "route": f"local:{parent_id}",
             "session_id": parent_id,
             "entry": {"session_id": parent_id, "origin": {"platform": "local", "profile": "default"}},
-            "policy": {"source": "desktop", "model": "test-model", "cwd": str(tmp_path)},
+            "policy": {"source": "desktop", "model": "test-model", "request_json": "{}", "cwd": str(tmp_path)},
         }
         holder = db._bound_store().holder()
         def _run_branch(conn):

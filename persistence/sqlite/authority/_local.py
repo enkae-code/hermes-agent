@@ -46,10 +46,11 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
                 saved = json.loads(old[0], object_pairs_hook=unique_members)
                 same = all(saved[k] == receipt[k] for k in (
                     'profile_id', 'principal_id', 'request_id', 'session_id', 'route'))
+                locked = policy_lock(saved['policy']) is not None
+                if locked != (receipt['policy'].get('route_lock_json') is not None):
+                    raise AuthorityRefusal('admission_conflict')
                 if not same:
-                    raise AuthorityRefusal('admission_conflict')
-                if (policy_lock(saved['policy']) is None) != (receipt['policy'].get('route_lock_json') is None):
-                    raise AuthorityRefusal('admission_conflict')
+                    raise AuthorityRefusal('admission_conflict' if locked else 'invalid_params')
                 check_create_retry(saved['policy'], receipt['policy']['request_json'], request)
             except AuthorityRefusal:
                 raise
