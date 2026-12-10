@@ -135,6 +135,44 @@ def test_oauth_process_and_app_server_replace_key_like_provenance(
     ) == ("openai-codex", "codex_app_server", "app_server")
 
 
+@pytest.mark.parametrize(
+    ("provider", "api_mode", "base_url", "credential_kind"),
+    [
+        (
+            "nous",
+            "chat_completions",
+            "https://inference-api.nousresearch.com/v1",
+            "oauth",
+        ),
+        ("xai-oauth", "codex_responses", rp.DEFAULT_XAI_OAUTH_BASE_URL, "oauth"),
+        ("qwen-oauth", "chat_completions", rp.DEFAULT_QWEN_BASE_URL, "oauth"),
+    ],
+)
+def test_oauth_provider_families_keep_oauth_provenance(
+    runtime_home, monkeypatch, provider, api_mode, base_url, credential_kind
+):
+    write_config(runtime_home, {"provider": provider, "default": "model-x"})
+    spec = rp._OAUTH_RUNTIME_PROVIDERS[provider]
+    monkeypatch.setitem(
+        rp._OAUTH_RUNTIME_PROVIDERS,
+        provider,
+        rp._OAuthRuntimeSpec(
+            lambda: {"api_key": "fake-oauth-token", "base_url": base_url},
+            api_mode,
+            spec.default_source,
+            spec.expiry_key,
+            spec.failure_msg,
+        ),
+    )
+    result = rp.resolve_runtime_provider(requested=provider)
+    assert (
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+        result["credential_kind"],
+    ) == (provider, base_url, api_mode, credential_kind)
+
+
 def test_local_and_unknown_results_do_not_certify(runtime_home, monkeypatch):
     write_config(
         runtime_home,
