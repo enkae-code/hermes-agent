@@ -256,9 +256,52 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
     before the row is visible, so no reader lazy-loads around it, and stays only when this write created the
     session: an exact retry, a refused or a losing attempt withdraws its own snapshot. *owner* is the owner rule a
     legacy adoption's arm reads the old row by."""
+    pending = getattr(receipt, 'pending_launch', None)
+    if pending is None:
+        _check_staged_lock(store, epoch, receipt)
+        return _reserve_local_session(store, epoch, receipt, owner)
+    slot, authority, key, private, owner_key = pending
+    # Serialize only same-session commits, never provider selection. A losing contender still
+    # passes the store's transactional identity check, but cannot install its editor or secrets.
+    with slot.commit:
+        _check_staged_lock(store, epoch, receipt)
+        sid = receipt['session_id']
+        from gateway.session_policy import bind_launch_key, restore_policy
+        if store.sessions.get(sid) is not None:
+            saved = restore_policy(store.bindings.receipt(sid).policy)
+            if saved.route_lock_json is None and receipt['policy'].get('route_lock_json') is None:
+                _check_retry_key(authority, saved, None if owner_key else key)
+            return _reserve_local_session(store, epoch, receipt, owner)
+        if key is None and not private:
+            return _reserve_local_session(store, epoch, receipt, owner)
+        from contextlib import ExitStack
+        from dataclasses import asdict
+        from gateway.session_local_mcp import PRIVATE_KEY, session_scope
+        with ExitStack() as rollback:
+            if PRIVATE_KEY in private:
+                scope = session_scope(authority, sid)
+                def discard_editor():
+                    getattr(authority, '_local_editor_mcp', {}).pop(scope, None)
+                    getattr(authority, '_editor_mcp_held', {}).pop(scope, None)
+                rollback.callback(discard_editor)
+            policy = bind_launch_key(authority, sid, restore_policy(receipt['policy']), key,
+                                     config_secrets=private, owner_key=owner_key, client_request=receipt.client_request)
+            if policy.config_secret_ref is not None:
+                rollback.callback(authority._local_config_secrets.pop, policy.config_secret_ref, None)
+            if policy.credential_ref is not None:
+                ref = policy.credential_ref.partition('#')[0]
+                rollback.callback(authority._local_launch_keys.pop, ref, None)
+                rollback.callback(authority._local_owner_key_requests.pop, ref, None)
+            receipt['policy'] = asdict(policy)
+            reserved = _reserve_local_session(store, epoch, receipt, owner)
+            if reserved.created:
+                rollback.pop_all()
+            return reserved
+
+
+def _reserve_local_session(store, epoch, receipt, owner):
     from gateway.session_policy import created_surface
     from persistence.authority.bindings import NewSessionBinding
-    _check_staged_lock(store, epoch, receipt)
     on_create = getattr(receipt, 'on_create', None)
     if on_create is not None:
         on_create.read()  # its file read: in the caller's thread, outside the write transaction
@@ -280,6 +323,7 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
         on_create.publish()
     elif on_create is not None:
         on_create.withdraw()
+    return reserved
 
 
 def staged_creation_follows(authority, actor, request_id):
@@ -331,7 +375,7 @@ def _check_staged_lock(store, epoch, receipt):
         raise AuthorityRefusal('storage_unavailable') from None
 
 
-def _locked_policy(authority, actor, params, *, client_local, private_secrets):
+def _locked_policy(authority, actor, sid, params, *, client_local, private_secrets):
     """Read the owner route once, outside the reservation transaction and before any launch binding."""
     from dataclasses import replace
     from gateway.session_policy import build_policy
@@ -340,16 +384,7 @@ def _locked_policy(authority, actor, params, *, client_local, private_secrets):
     from gateway.session_route_lock import seal_route
     from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.runtime_provider import static_openrouter_model
-    from persistence.authority.bindings import local_session_id
-
-    request_id = params.get('request_id')
-    if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
-        raise AuthorityRefusal('invalid_params', field='request_id')
-    authority._require_admission_open()
     store = authority_persistence(authority)
-    sid = local_session_id(authority.profile_id, actor.subject, request_id)
-    if store.sessions.get(sid) is not None:
-        raise AuthorityRefusal('admission_conflict')
     home = store.scope.profile_dir
     if str(home) != authority.profile_id:
         raise AuthorityRefusal('storage_unavailable')
@@ -370,12 +405,63 @@ def _locked_policy(authority, actor, params, *, client_local, private_secrets):
         raise AuthorityRefusal('stale_epoch')
     source = local_source(authority, sid, actor.subject)
     route = authority.runner.session_store._generate_session_key(source)
-    identity = [authority.profile_id, actor.subject, request_id, sid, route]
+    identity = [authority.profile_id, actor.subject, params['request_id'], sid, route]
     return replace(policy, route_lock_json=seal_route(store, identity, model, runtime))
 
 
+def _retry_request(saved, params, trusted_policy):
+    """Undo only owner-stamped alias expansion. Old aliases lacking provenance and internal
+    forwarding policies keep their original policy-builder comparison."""
+    from gateway.session_policy import CREATE_FIELDS, frozen_create_request
+    if trusted_policy is not None:
+        return saved, trusted_policy.request_json
+    if params.get('source') == 'a2a':
+        return None
+    if set(params) - CREATE_FIELDS:
+        raise AuthorityRefusal('invalid_params')
+    request = json.loads(saved['request_json'])
+    if 'model_requested' in request and 'route_derived' in request:
+        request['model'] = request.pop('model_requested')
+        for name in request.pop('route_derived'):
+            request.pop(name, None)
+        saved = dict(saved, request_json=json.dumps(request, sort_keys=True))
+    elif params.get('model') and ('model_requested' in request or
+            any(k in request and k not in params for k in ('provider', 'base_url'))):
+        return None
+    return saved, frozen_create_request(params)
+
+
+def _check_retry_key(authority, original, client_key):
+    import hmac
+    from gateway.session_policy import launch_key
+    if 'model_requested' in json.loads(original.request_json):
+        if client_key is not None:  # an alias's key was the owner's, not the client's
+            raise AuthorityRefusal('admission_conflict')
+    elif original.credential_ref is not None or client_key is not None:
+        key = launch_key(authority, original)
+        if key is None or not isinstance(client_key, str) or not hmac.compare_digest(key, client_key):
+            raise AuthorityRefusal('admission_conflict')
+
+
+def _check_locked_launch(authority, params, client_local, trusted_policy, trusted_secrets, skills_prompt):
+    if params['fallback'] != 'none':
+        raise AuthorityRefusal('invalid_params', field='fallback')
+    if not getattr(authority, 'allow_route_lock_create', False):
+        raise AuthorityRefusal('route_lock_disabled')
+    if not client_local:
+        raise AuthorityRefusal('route_lock_owner_required')
+    if any(name in params for name in ('title', 'hidden')) or params.get('skills'):
+        raise AuthorityRefusal('route_lock_launch_restricted')
+    if any(name in params for name in ('provider', 'model', 'base_url', 'api_key', 'client_env')):
+        raise AuthorityRefusal('route_lock_launch_restricted')
+    if (trusted_policy is not None or trusted_secrets is not None or skills_prompt is not None
+            or params.get('source') == 'a2a' or any(params.get(name) is True for name in
+               ('accept_hooks', 'safe_mode', 'ignore_user_config', 'follow_profile_config'))):
+        raise AuthorityRefusal('route_lock_launch_restricted')
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False):
+                        client_local=False, desktop_local=False, defer_restore=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
     receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
@@ -387,27 +473,37 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     if 'fallback' in params:
-        if params['fallback'] != 'none':
-            raise AuthorityRefusal('invalid_params', field='fallback')
-        if not getattr(authority, 'allow_route_lock_create', False):
-            raise AuthorityRefusal('route_lock_disabled')
-        if not client_local:
-            raise AuthorityRefusal('route_lock_owner_required')
-        if any(name in params for name in ('title', 'hidden')) or params.get('skills'):
-            raise AuthorityRefusal('route_lock_launch_restricted')
-        if any(name in params for name in ('provider', 'model', 'base_url', 'api_key', 'client_env')):
-            raise AuthorityRefusal('route_lock_launch_restricted')
-        if (trusted_policy is not None or trusted_secrets is not None or skills_prompt is not None
-                or params.get('source') == 'a2a' or any(params.get(name) is True for name in
-                   ('accept_hooks', 'safe_mode', 'ignore_user_config', 'follow_profile_config'))):
-            raise AuthorityRefusal('route_lock_launch_restricted')
+        _check_locked_launch(authority, params, client_local, trusted_policy, trusted_secrets, skills_prompt)
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
+    from gateway.session_policy import bind_launch_key, restore_policy
+    from gateway.session_route_lock import check_create_retry
+    from gateway.session_contract import SessionRef
+    from gateway.session_local_recovery import restore_local_session
+    from persistence.authority.bindings import local_session_id
     from gateway.run import _resolve_gateway_model
     from dataclasses import replace
     private_secrets = dict(trusted_secrets or {})
     client_key = params.get('api_key')  # the client's own; an alias's key is the owner's expansion
+    request_id = params.get('request_id', None if 'fallback' in params else uuid.uuid4().hex)
+    if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
+        raise AuthorityRefusal('invalid_params', field='request_id')
+    authority._require_admission_open()
+    sid = local_session_id(authority.profile_id, actor.subject, request_id)
+    store = authority_persistence(authority)
+    saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
+    if saved is not None:
+        original = restore_policy(saved.policy)
+        if (saved.profile_id, saved.principal_id, saved.request_id) != (authority.profile_id, actor.subject, request_id):
+            raise AuthorityRefusal('admission_conflict')
+        if (original.route_lock_json is not None) != ('fallback' in params):
+            raise AuthorityRefusal('admission_conflict')
+        comparison = _retry_request(saved.policy, params, trusted_policy)
+        if comparison is not None:
+            check_create_retry(*comparison, params)
+            _check_retry_key(authority, original, client_key)
+            return SessionRef(authority.profile_id, sid) if defer_restore else restore_local_session(authority, sid)
     if 'fallback' in params:
-        policy = _locked_policy(authority, actor, params, client_local=client_local, private_secrets=private_secrets)
+        policy = _locked_policy(authority, actor, sid, params, client_local=client_local, private_secrets=private_secrets)
     elif trusted_policy is not None:
         policy = trusted_policy
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
@@ -442,38 +538,14 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         if marks:
             import json
             policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), **marks}))
-    request_id = params.get('request_id', uuid.uuid4().hex)
-    if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
-        raise AuthorityRefusal('invalid_params', field='request_id',
-                               detail='must be a non-empty string of at most 256 characters')
     from dataclasses import asdict
     from gateway.session import SessionEntry
     from gateway.session_lifecycle import _now
-    from persistence.authority.bindings import local_session_id
-    from gateway.session_local_recovery import restore_local_session
     authority._require_admission_open()
-    sid = local_session_id(authority.profile_id, actor.subject, request_id)
-    from gateway.session_policy import bind_launch_key, restore_policy, launch_key
-    store = authority_persistence(authority)
-    if 'fallback' not in params and store.sessions.get(sid) is not None:
-        saved = store.bindings.receipt(sid)
-        original = restore_policy(saved.policy)
-        from session_rules.local_create import same_create_retry
-        if not same_create_retry(saved.policy, policy.request_json, params):
-            raise AuthorityRefusal('invalid_params', field='request_id',
-                                   detail='a resumed request_id must carry the same frozen request')
-        import hmac
-        import json
-        if 'model_requested' in json.loads(original.request_json):
-            # An owner-resolved alias: its key came from the profile (a `.env` rotation is not a changed
-            # request) and the client sent none, so one it sends now is a different request.
-            if client_key is not None:
-                raise AuthorityRefusal('admission_conflict')
-        elif original.credential_ref is not None or params.get('api_key') is not None:
-            key = launch_key(authority, original)
-            if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
-                raise AuthorityRefusal('admission_conflict')
-        return restore_local_session(authority, sid)
+    if saved is not None:  # legacy alias provenance or an internal forwarding policy
+        check_create_retry(saved.policy, policy.request_json, params)
+        _check_retry_key(authority, original, client_key)
+        return SessionRef(authority.profile_id, sid) if defer_restore else restore_local_session(authority, sid)
     if params.get('project_id'):
         from hermes_cli.projects_db import is_active_project_id
         if not is_active_project_id(store.scope.profile_dir, params['project_id']):
@@ -489,9 +561,14 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     if warning := project_plugins_warning(policy):
         logger.warning('session %s: %s', sid, warning)
     client_request = {k: params[k] for k in ('client_env',) if k in params}
-    policy = bind_launch_key(authority, sid, policy, params.get("api_key"), config_secrets=private_secrets,
-                             owner_key=client_key is None,  # an overlapping exact retry takes the held one
-                             client_request=client_request)
+    pending = None
+    if getattr(authority, 'allow_route_lock_create', False):
+        from gateway.session_route_lock import stage_launch
+        pending = stage_launch(authority, sid, policy, params.get('api_key'), private_secrets,
+                               client_key is None, client_request)
+    else:
+        policy = bind_launch_key(authority, sid, policy, params.get('api_key'), config_secrets=private_secrets,
+                                 owner_key=client_key is None, client_request=client_request)
     from gateway.session_local_recovery import local_source
     source = local_source(authority, sid, actor.subject)
     route = authority.runner.session_store._generate_session_key(source)
@@ -507,6 +584,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     # Owner memory, never stored: an overlapping create's commit judges this request's own map by the
     # winner's committed rules, as a sequential retry is.
     staged.client_request = client_request
+    staged.pending_launch = pending
     if policy.route_lock_json is not None:
         staged.lock_origin = authority.epoch, source.to_dict()
     return staged

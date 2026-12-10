@@ -17,7 +17,7 @@ from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
 from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
 from session_rules.legacy_local import not_client_labels
-from session_rules.local_create import same_create_retry
+
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
@@ -41,15 +41,20 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
         _epoch(conn, epoch)
         old = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
         if old is not None:
+            from gateway.session_route_lock import check_create_retry, policy_lock, unique_members
             try:
-                saved = json.loads(old[0])
+                saved = json.loads(old[0], object_pairs_hook=unique_members)
                 same = all(saved[k] == receipt[k] for k in (
                     'profile_id', 'principal_id', 'request_id', 'session_id', 'route'))
-                same = same and same_create_retry(saved['policy'], receipt['policy']['request_json'], request)
+                if not same:
+                    raise AuthorityRefusal('admission_conflict')
+                if (policy_lock(saved['policy']) is None) != (receipt['policy'].get('route_lock_json') is None):
+                    raise AuthorityRefusal('admission_conflict')
+                check_create_retry(saved['policy'], receipt['policy']['request_json'], request)
+            except AuthorityRefusal:
+                raise
             except (ValueError, TypeError, KeyError) as exc:
                 raise AuthorityRefusal('storage_unavailable') from exc
-            if not same:
-                raise AuthorityRefusal('invalid_params')
             return saved, False
         from ..conversation._store.retirement import RETIRED_PREFIX
         if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():

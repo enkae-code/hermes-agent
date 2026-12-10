@@ -6,6 +6,8 @@ import os
 import re
 import secrets
 import stat
+import threading
+import weakref
 from contextlib import ExitStack
 
 from hermes_constants import OPENROUTER_BASE_URL
@@ -13,6 +15,31 @@ from persistence.core.errors import AuthorityRefusal
 
 _ROUTE = ("credential_kind", "provider", "model", "endpoint", "api_mode")
 _KEY_FILE = "route-lock.key"
+
+
+class _CreateSlot:
+    def __init__(self):
+        self.commit = threading.Lock()
+        self.key = self.owner_request = None
+
+
+_SLOTS = weakref.WeakValueDictionary()
+_SLOTS_LOCK = threading.Lock()
+
+
+def stage_launch(authority, sid, policy, key, private, owner_key, client_request):
+    """Share a key claim between live attempts, never the editor or the loser's private config.
+    Only staged receipts retain the slot, so an abandoned create leaves no owner state."""
+    from gateway.session_policy import same_launch_key
+    with _SLOTS_LOCK:
+        slot = _SLOTS.setdefault((id(authority), sid), _CreateSlot())
+        key = same_launch_key(slot.key, slot.owner_request, policy, key, owner_key, client_request)
+        if key is not None and slot.key is None:
+            slot.key = key
+            if owner_key:
+                slot.owner_request = {k: getattr(policy, k) for k in (
+                    'request_json', 'client_env_json', 'client_env_rules_json')}
+    return slot, authority, key, private, owner_key
 
 
 def _canonical(value):
@@ -50,6 +77,19 @@ def policy_lock(policy):
 def require_unlocked(policy):
     if policy_lock(policy) is not None:
         raise AuthorityRefusal("route_lock_unsupported")
+
+
+def check_create_retry(saved, retry_json, client_request):
+    from session_rules.local_create import same_create_retry
+
+    if saved.get("route_lock_json") is not None or "fallback" in json.loads(retry_json):
+        # Locked requests have no alias expansion, client key or client env. Compare their
+        # canonical JSON, not Python dict equality (which equates False and 0).
+        if saved["request_json"] != retry_json or "client_env" in client_request or "api_key" in client_request:
+            raise AuthorityRefusal("admission_conflict")
+    elif not same_create_retry(saved, retry_json, client_request):
+        raise AuthorityRefusal("invalid_params", field="request_id",
+                               detail="a resumed request_id must carry the same frozen request")
 
 
 def _mac(key, purpose, owner, route, value):

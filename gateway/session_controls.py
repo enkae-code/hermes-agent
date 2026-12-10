@@ -591,6 +591,14 @@ class AuthorityConnection:
         hidden = False if locked else params.pop('hidden', False)
         if type(hidden) is not bool:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
+        if title and isinstance(params.get('request_id'), str):
+            # Title lookup can short-circuit staging. It cannot turn a locked creation identity
+            # into an unlocked open of the session currently holding that title.
+            from persistence.authority.bindings import local_session_id
+            from gateway.session_route_lock import policy_lock
+            sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
+            if store.bindings.binding_marks(sid).policy and policy_lock(store.bindings.receipt(sid).policy) is not None:
+                raise AuthorityRefusal('admission_conflict')
         ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
         if (not ref and title == 'Bot Chat'
                 and not any(params.get(name) is True for name in BYPASS_FIELDS)
@@ -599,6 +607,7 @@ class AuthorityConnection:
             # or ignore-user-config launch never reads the profile, so it stays frozen. An exact
             # retry of a creation staged without the flag keeps that frozen request.
             params.setdefault('follow_profile_config', True)
+        retry = False
         if not ref:
             skills_prompt = None
             if not locked and 'skills' in params:
@@ -612,7 +621,8 @@ class AuthorityConnection:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
             stage = partial(stage_local_session, self.authority, self.actor, params, skills_prompt=skills_prompt,
-                            client_local=self.native_owner, desktop_local=getattr(self.transport, 'desktop_local', False))
+                            client_local=self.native_owner, desktop_local=getattr(self.transport, 'desktop_local', False),
+                            defer_restore=locked)
             if locked:
                 epoch = self.authority.epoch
                 try:
@@ -627,11 +637,16 @@ class AuthorityConnection:
                 # The creation commit runs off the owner loop: a held writer must not freeze
                 # every session behind one new chat (N50).
                 receipt = ref
-                await tracked_write(self.authority, partial(
+                reserved = await tracked_write(self.authority, partial(
                     commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
-                ref = restore_local_session(self.authority, receipt['session_id'])
+                ref = restore_local_session(self.authority, reserved.binding.session_id)
+                retry = not reserved.created
+            else:
+                retry = True
+                if locked:  # publish a cold retry on the owner loop, after the epoch check
+                    ref = restore_local_session(self.authority, ref.session_id)
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
-            if params.get('accept_hooks') is True:
+            if not retry and params.get('accept_hooks') is True:
                 from gateway.session_policy import accept_launch_hooks, restore_policy
                 policy = restore_policy(store.bindings.receipt(ref.session_id).policy)
                 await asyncio.to_thread(accept_launch_hooks, policy)
@@ -639,7 +654,7 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(title_new_session, self.authority, ref, title))
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
-        return await self.resume(ref, {})
+        return await self.resume(ref, {}, create_retry=retry)
 
 
     async def ping(self, ref, params):
@@ -745,7 +760,7 @@ class AuthorityConnection:
         from gateway.session_local_inventory import snapshot_info
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect)
 
-    async def resume(self, ref, params):
+    async def resume(self, ref, params, *, create_retry=False):
         requested = ref.session_id
         replay_from = self.replay_cursors.get(requested)
         reconnect = requested in self.reconnects
@@ -801,7 +816,7 @@ class AuthorityConnection:
         replay_from = replay_from if ref.session_id == requested else None
         live_reconnect = reconnect and replay_from is not None
         # Only a local route has a stored creation policy to refresh; a platform lane's turns read the profile.
-        if 'session:control' in self.actor.capabilities and getattr(mounted, 'platform', None) == Platform.LOCAL:
+        if not create_retry and 'session:control' in self.actor.capabilities and getattr(mounted, 'platform', None) == Platform.LOCAL:
             # A client attaching (main's `hermes -c` was a new process) re-reads the config-derived settings
             # (CFG-2); a snapshot poll on this attachment or a live same-epoch reconnect does not. Any open
             # still adopts a frozen Bot Chat whose earlier open found it busy (Desktop's warm
@@ -815,7 +830,7 @@ class AuthorityConnection:
         # A client opening the session (not a poll on its attachment, not a reconnect): the open is queued
         # before the attach yields, so no turn another viewer submits meanwhile runs ahead of it.
         opening = None
-        if ref.session_id not in self.subscriptions and not (reconnect and ref.session_id == requested):
+        if not create_retry and ref.session_id not in self.subscriptions and not (reconnect and ref.session_id == requested):
             from gateway.session_open import open_local
             opening = open_local(self.authority, ref)
         try:
@@ -830,7 +845,7 @@ class AuthorityConnection:
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            info = await self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect)
+            info = await self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect or create_retry)
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()

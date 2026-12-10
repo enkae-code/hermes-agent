@@ -71,15 +71,9 @@ def validate_servers(servers):
                                detail=f'unusable server spec: {why}') from exc
 
 
-def private_editor_request(request, private):
-    editor = request.get('editor') or {}
-    servers = editor.get('mcp_servers') or []
-    if not servers:
-        return
-    if private is None:
-        raise AuthorityRefusal('launch_credentials_unavailable')
-    private[PRIVATE_KEY] = json.loads(_json(servers))
-    request['editor'] = {**editor, 'mcp_servers': {'fingerprint': fingerprint(servers)}}
+def frozen_editor_request(editor):
+    servers = editor.get('mcp_servers')
+    return {**editor, 'mcp_servers': {'fingerprint': fingerprint(servers)}} if servers else editor
 
 
 def private_mutation_payload(operation, payload):

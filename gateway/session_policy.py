@@ -432,6 +432,20 @@ def present_sections(config):
     return config
 
 
+def frozen_create_request(params):
+    """Only client intent; neither profile defaults nor private launch material belongs in this identity."""
+    from gateway.session_local_editor import validate_editor
+    from gateway.session_local_mcp import frozen_editor_request
+    if 'api_key' in params and (not isinstance(params['api_key'], str) or not params['api_key'].strip()):
+        _refuse('api_key', 'must be a non-empty string')
+    request = {k: v for k, v in params.items() if k not in {'request_id', 'api_key', 'client_env'}}
+    source = request.setdefault('source', 'cli')
+    validate_editor(source, request.get('editor'))
+    if request.get('editor'):
+        request['editor'] = frozen_editor_request(request['editor'])
+    return json.dumps(request, sort_keys=True)
+
+
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False):
     from agent.runtime_cwd import resolve_agent_cwd
@@ -451,8 +465,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         _refuse(bad_bypass, 'must be a boolean')
     safe_mode = params.get('safe_mode', False)
     ignore_user_config = safe_mode or params.get('ignore_user_config', False)
-    if 'api_key' in params and (not isinstance(params['api_key'], str) or not params['api_key'].strip()):
-        _refuse('api_key', 'must be a non-empty string')
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
@@ -468,8 +480,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         _refuse('project_id', 'must be a non-empty string')
     if params.get('cwd_explicit') is False and 'cwd' in params:
         cwd = _profile_workspace_cwd(get_hermes_home()) or cwd
-    from gateway.session_local_editor import validate_editor
-    validate_editor(source, params.get('editor'))
+    request_json = frozen_create_request(params)
     if 'client' in params:  # a self-declared label kept in the request as sent; no decision below reads it
         from gateway.session_client import client_problem
         if problem := client_problem(params['client']):
@@ -503,15 +514,15 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         except ValueError as exc:
             _refuse('client_env', str(exc))
         rules = json.dumps(rules, sort_keys=True)
-    # Values stay out of the request: ``launch_request`` is echoed to every viewer of the session.
-    request = {k: v for k, v in params.items() if k not in {'request_id', 'api_key', 'client_env'}}
-    request.setdefault('source', 'cli')
-    from gateway.session_local_mcp import private_editor_request
-    private_editor_request(request, private_secrets)
+    if servers := (params.get('editor') or {}).get('mcp_servers'):
+        from gateway.session_local_mcp import PRIVATE_KEY
+        if private_secrets is None:
+            raise AuthorityRefusal('launch_credentials_unavailable')
+        private_secrets[PRIVATE_KEY] = json.loads(json.dumps(servers))
     _extract_config_secrets(config, private_secrets)
     _extract_config_secrets(terminal, private_secrets, (None,))
     return LocalSessionPolicy(source, SURFACES[source], cwd, model, tuple(sorted(enabled)),
-                              json.dumps(config), json.dumps(request, sort_keys=True), json.dumps(terminal),
+                              json.dumps(config), request_json, json.dumps(terminal),
                               safe_mode=safe_mode, ignore_user_config=ignore_user_config,
                               coding_posture=coding_posture, client_env_json=client_env,
                               client_env_remote=client_env is not None and not client_local,
@@ -863,6 +874,18 @@ def register_worker_hooks(policy):
     register_outbound_webhooks(config)
 
 
+def same_launch_key(old, held_request, policy, api_key, owner_key, client_request):
+    """An overlapping alias retry inherits the held key; a client's own key must match exactly."""
+    import hmac
+    from session_rules.local_create import same_create_retry
+    if old is not None and api_key is not None:
+        if owner_key and held_request and same_create_retry(held_request, policy.request_json, client_request or {}):
+            return old
+        if not hmac.compare_digest(old, api_key):
+            raise AuthorityRefusal('admission_conflict')
+    return api_key
+
+
 def bind_launch_key(authority, session_id, policy, api_key, *, config_secrets=None, owner_key=False,
                     client_request=None):
     """CLI keys live only in this authority lifetime, never its durable receipt.
@@ -875,7 +898,6 @@ def bind_launch_key(authority, session_id, policy, api_key, *, config_secrets=No
     then fingerprints the key it runs with.
     """
     from dataclasses import replace
-    import hmac
     from gateway.session_local_mcp import PRIVATE_KEY, bind_editor_mcp
     config_secrets = dict(config_secrets or {})
     policy = bind_editor_mcp(authority, session_id, policy, config_secrets.pop(PRIVATE_KEY, None))
@@ -891,13 +913,7 @@ def bind_launch_key(authority, session_id, policy, api_key, *, config_secrets=No
     owners = getattr(authority, '_local_owner_key_requests', None)
     if owners is None:
         owners = authority._local_owner_key_requests = {}
-    if owner_key and api_key is not None and old is not None and ref in owners:
-        from session_rules.local_create import same_create_retry
-        api_key = old if same_create_retry(owners[ref], policy.request_json, client_request or {}) else api_key
-    # Only a key that IS being bound can conflict: binding config secrets alone (a provider
-    # change drops the launch key) must not be refused by the key the session already holds.
-    if api_key is not None and old is not None and not hmac.compare_digest(old, api_key):
-        raise AuthorityRefusal('admission_conflict')
+    api_key = same_launch_key(old, owners.get(ref), policy, api_key, owner_key, client_request)
     configs = getattr(authority, '_local_config_secrets', None)
     if configs is None:
         configs = authority._local_config_secrets = {}
