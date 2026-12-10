@@ -359,12 +359,20 @@ _NO_ANTHROPIC_CREDENTIALS_MSG = ("No Anthropic credentials found. Run 'hermes au
                                  "or set ANTHROPIC_TOKEN / ANTHROPIC_API_KEY.")
 
 
-def _runtime(provider: str, api_mode: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
+def _runtime(
+    provider: str,
+    api_mode: str,
+    base_url: Any,
+    api_key: Any,
+    *,
+    credential_kind: str = "unknown",
+    **extra: Any,
+) -> dict[str, Any]:
     """Build a resolved-runtime dict; ``extra`` carries source/requested_provider/provider-specific keys."""
     if is_actual_route(provider, base_url):
         api_mode = "chat_completions"
         base_url = normalize_actual_base_url(base_url)
-    return {"provider": provider, "api_mode": api_mode, "base_url": base_url, "api_key": api_key, **extra}
+    return {"provider": provider, "api_mode": api_mode, "base_url": base_url, "api_key": api_key, "credential_kind": credential_kind, **extra}
 
 
 def _cfg_provider(model_cfg: dict[str, Any]) -> str:
@@ -703,7 +711,8 @@ def _resolve_runtime_from_pool_entry(*, provider: str, entry: PooledCredential, 
     base_url = _finalize_base_url(provider, api_mode, base_url)
     if declared:  # the URL's owner supplies the key; the built-in's pool rows are another account's
         return _runtime(provider, api_mode, base_url, entry_key, source="config:providers", requested_provider=requested_provider)
-    return _runtime(provider, api_mode, base_url, _pool_entry_api_key(entry), source=getattr(entry, "source", "pool"),
+    return _runtime(provider, api_mode, base_url, _pool_entry_api_key(entry), credential_kind="pool",
+                    source=getattr(entry, "source", "pool"),
                     credential_pool=pool, requested_provider=requested_provider)
 
 
@@ -872,7 +881,8 @@ def _explicit_anthropic(requested_provider, model_cfg, api_key, base_url, target
         if not (api_key := api_key or anthropic_foundry_key(model_cfg, base_url, target_model)):
             raise AuthError(_NO_AZURE_KEY)
     api_key = api_key or _anthropic_token_or_raise(model=target_model)
-    return _runtime("anthropic", "anthropic_messages", base_url, api_key, source="explicit", requested_provider=requested_provider)
+    return _runtime("anthropic", "anthropic_messages", base_url, api_key, credential_kind="unknown",
+                    source="explicit", requested_provider=requested_provider)
 
 
 def _creds_fallback(api_key, explicit_base_url, base_url, expiry, expiry_key, resolve):
@@ -887,7 +897,7 @@ def _creds_fallback(api_key, explicit_base_url, base_url, expiry, expiry_key, re
 def _explicit_codex(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
     api_key, base_url, last_refresh = _creds_fallback(api_key, explicit_base_url, explicit_base_url or DEFAULT_CODEX_BASE_URL,
                                                       None, "last_refresh", resolve_codex_runtime_credentials)
-    return _runtime("openai-codex", "codex_responses", base_url, api_key, source="explicit", last_refresh=last_refresh,
+    return _runtime("openai-codex", "codex_responses", base_url, api_key, credential_kind="oauth", source="explicit", last_refresh=last_refresh,
                     requested_provider=requested_provider)
 
 
@@ -895,7 +905,7 @@ def _explicit_qwen(requested_provider, model_cfg, api_key, explicit_base_url, ta
     # A supplied token is the credential: the Qwen CLI login is read only when none was given.
     api_key, base_url, expires_at_ms = _creds_fallback(api_key, explicit_base_url, explicit_base_url or _qwen_base_url(),
                                                        None, "expires_at_ms", resolve_qwen_runtime_credentials)
-    return _runtime("qwen-oauth", "chat_completions", base_url, api_key, source="explicit", expires_at_ms=expires_at_ms,
+    return _runtime("qwen-oauth", "chat_completions", base_url, api_key, credential_kind="oauth", source="explicit", expires_at_ms=expires_at_ms,
                     requested_provider=requested_provider)
 
 
@@ -909,7 +919,7 @@ def _explicit_nous(requested_provider, model_cfg, api_key, explicit_base_url, ta
     api_key, base_url, expires_at = _creds_fallback(api_key, explicit_base_url, base_url,
                                                     state.get("agent_key_expires_at") or state.get("expires_at"), "expires_at",
                                                     _resolve_nous_creds)
-    return _runtime("nous", nous_api_mode(_effective_model(model_cfg, target_model)), base_url, api_key, source="explicit",
+    return _runtime("nous", nous_api_mode(_effective_model(model_cfg, target_model)), base_url, api_key, credential_kind="oauth", source="explicit",
                     expires_at=expires_at, requested_provider=requested_provider)
 
 
@@ -941,7 +951,11 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
                                           opencode_by_model=True)
     base_url = _finalize_base_url(provider, api_mode, base_url)
     api_key = _actual_local_key(provider, api_key, base_url)
-    return _runtime(provider, api_mode, base_url.rstrip("/"), api_key, source="explicit", requested_provider=requested_provider)
+    no_auth = (provider == "actual" and api_key == ACTUAL_LOCAL_NOAUTH_PLACEHOLDER) or (
+        provider == "lmstudio" and api_key == auth_mod.LMSTUDIO_NOAUTH_PLACEHOLDER
+    )
+    return _runtime(provider, api_mode, base_url.rstrip("/"), api_key,
+                    credential_kind="no_auth" if no_auth else "unknown", source="explicit", requested_provider=requested_provider)
 
 
 # Providers with a dedicated explicit-credential builder; everything else goes through the
@@ -1005,7 +1019,7 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
     creds = spec.resolve()
     api_mode = spec.api_mode(_effective_model(model_cfg, target_model)) if callable(spec.api_mode) else spec.api_mode
     return _runtime(provider, api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
-                    creds.get("api_key", ""), source=creds.get("source", spec.default_source),
+                    creds.get("api_key", ""), credential_kind="oauth", source=creds.get("source", spec.default_source),
                     **{spec.expiry_key: creds.get(spec.expiry_key)}, requested_provider=requested_provider)
 
 
@@ -1014,7 +1028,7 @@ def _minimax_oauth_runtime(provider, requested_provider) -> Optional[dict[str, A
     if not (pconfig and pconfig.auth_type == "oauth_minimax"):
         return None
     creds = auth_mod.resolve_minimax_oauth_runtime_credentials()
-    return _runtime(provider, "anthropic_messages", creds["base_url"], creds["api_key"], source=creds.get("source", "oauth"),
+    return _runtime(provider, "anthropic_messages", creds["base_url"], creds["api_key"], credential_kind="oauth", source=creds.get("source", "oauth"),
                     requested_provider=requested_provider)
 
 
@@ -1157,7 +1171,11 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
                                           target_model or model_cfg.get("default", ""), opencode_by_model=True)
     base_url = _finalize_base_url(provider, api_mode, base_url)
     api_key = _actual_local_key(provider, creds.get("api_key", ""), base_url)
-    return _runtime(provider, api_mode, base_url, api_key, source=creds.get("source", "env"), requested_provider=requested_provider)
+    no_auth = (provider == "actual" and api_key == ACTUAL_LOCAL_NOAUTH_PLACEHOLDER) or (
+        provider == "lmstudio" and api_key == auth_mod.LMSTUDIO_NOAUTH_PLACEHOLDER
+    )
+    return _runtime(provider, api_mode, base_url, api_key,
+                    credential_kind="no_auth" if no_auth else "unknown", source=creds.get("source", "env"), requested_provider=requested_provider)
 
 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
@@ -1224,13 +1242,14 @@ def _resolve_vertex_runtime(requested_provider: str) -> dict[str, Any]:
                         "service-account JSON via GOOGLE_APPLICATION_CREDENTIALS (or VERTEX_CREDENTIALS_PATH) in ~/.hermes/.env, "
                         "or run 'gcloud auth application-default login' for ADC. Set the GCP project/region under vertex: in "
                         "config.yaml if they aren't embedded in the credentials. Run `hermes setup` to install Vertex support.")
-    return _runtime("vertex", "chat_completions", base_url.rstrip("/"), token, source="vertex-oauth", requested_provider=requested_provider)
+    return _runtime("vertex", "chat_completions", base_url.rstrip("/"), token, credential_kind="oauth",
+                    source="vertex-oauth", requested_provider=requested_provider)
 
 
 def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
     """Providers decided on the REQUESTED name alone, before custom / pool / generic paths."""
     if requested_provider == "moa":
-        return _runtime("moa", "chat_completions", "moa://local", "moa-virtual-provider", source="moa-virtual-provider",
+        return _runtime("moa", "chat_completions", "moa://local", "moa-virtual-provider", credential_kind="no_auth", source="moa-virtual-provider",
                         requested_provider=requested_provider)
     # Azure Anthropic short-circuit: an explicit Azure endpoint with provider="anthropic" must
     # bypass _resolve_named_custom_runtime (which would yield custom/chat_completions/no key).
@@ -1330,6 +1349,8 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
         logger.info("model.openai_runtime=codex_app_server overrides the %s runtime (source=%s); its credential/endpoint "
                     "is not used — the app-server authenticates with its own login", runtime.get("provider"), runtime.get("source"))
     runtime["api_mode"] = api_mode
+    if api_mode == "codex_app_server":
+        runtime["credential_kind"] = "app_server"
     from hermes_cli.runtime_provider_missing_key import raise_if_declared_key_missing
     raise_if_declared_key_missing(requested_provider, runtime, _get_model_config(), _FROZEN_RUNTIME_CONFIG.get(),
                                   explicit_api_key=explicit_api_key)

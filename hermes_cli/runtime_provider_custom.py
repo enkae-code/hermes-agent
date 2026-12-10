@@ -753,7 +753,7 @@ def _try_resolve_from_custom_pool(
         # one gap (issue #86864).
         pool_api_key = "no-key-required"
     return rp._runtime(provider_label, api_mode_override or rp._detect_api_mode_for_url(base_url) or "chat_completions",
-                       base_url, pool_api_key, source=f"pool:{pool_key}", credential_pool=pool)
+                       base_url, pool_api_key, credential_kind="pool", source=f"pool:{pool_key}", credential_pool=pool)
 
 
 def _custom_provider_request_overrides(custom_provider: dict[str, Any]) -> dict[str, Any]:
@@ -826,8 +826,9 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
 
 def _custom_runtime(rp, base_url: str, api_key: Any, api_mode: Optional[str], **extra: Any) -> dict[str, Any]:
     """``custom`` runtime dict with URL-detected api_mode fallback and the no-auth placeholder."""
+    placeholder = not api_key
     return rp._runtime("custom", api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
-                       api_key or "no-key-required", **extra)
+                       api_key or "no-key-required", credential_kind="no_auth" if placeholder else "unknown", **extra)
 
 
 # Aliases for direct REST APIs not modeled in PROVIDER_REGISTRY, so ``provider: openai`` (aux slots,
