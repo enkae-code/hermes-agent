@@ -201,3 +201,509 @@ def test_local_and_unknown_results_do_not_certify(runtime_home, monkeypatch):
         result["api_mode"],
         result["credential_kind"],
     ) == ("custom", "http://127.0.0.1:8765/v1", "chat_completions", "no_auth")
+
+
+def test_runtime_default_is_unknown():
+    result = rp._runtime(
+        "custom", "chat_completions", "https://example.test/v1", "opaque"
+    )
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == ("unknown", "custom", "https://example.test/v1", "chat_completions")
+
+
+@pytest.mark.parametrize(
+    ("builder", "expected"),
+    [
+        (rp._explicit_codex, "oauth"),
+        (rp._explicit_qwen, "oauth"),
+        (rp._explicit_nous, "oauth"),
+        (rp._explicit_anthropic, "unknown"),
+    ],
+)
+def test_explicit_provider_builders_keep_their_auth_contract(
+    runtime_home, monkeypatch, builder, expected
+):
+    monkeypatch.setattr(rp.auth_mod, "get_provider_auth_state", lambda _provider: {})
+    monkeypatch.setattr(
+        rp,
+        "resolve_codex_runtime_credentials",
+        lambda: {"api_key": "fake", "base_url": "https://auth.test"},
+    )
+    monkeypatch.setattr(
+        rp,
+        "resolve_qwen_runtime_credentials",
+        lambda: {"api_key": "fake", "base_url": "https://auth.test"},
+    )
+    monkeypatch.setattr(
+        rp,
+        "_resolve_nous_creds",
+        lambda: {"api_key": "fake", "base_url": "https://auth.test"},
+    )
+    result = builder(
+        "provider", {}, "fake-explicit", "https://service.test/v1", "model-x"
+    )
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == (
+        expected,
+        {
+            rp._explicit_codex: "openai-codex",
+            rp._explicit_qwen: "qwen-oauth",
+            rp._explicit_nous: "nous",
+            rp._explicit_anthropic: "anthropic",
+        }[builder],
+        "https://service.test/v1",
+        {
+            rp._explicit_codex: "codex_responses",
+            rp._explicit_qwen: "chat_completions",
+            rp._explicit_nous: "chat_completions",
+            rp._explicit_anthropic: "anthropic_messages",
+        }[builder],
+    )
+
+
+def test_explicit_no_auth_and_unknown_api_key_provider_arms(runtime_home, monkeypatch):
+    from hermes_cli import runtime_provider_custom as custom
+
+    monkeypatch.setattr(
+        rp,
+        "resolve_api_key_provider_credentials",
+        lambda _provider: {
+            "api_key": "fake-key",
+            "base_url": "https://service.test/v1",
+        },
+    )
+    no_auth = custom._custom_runtime(rp, "http://127.0.0.1:8765/v1", "", None)
+    keyed = custom._custom_runtime(rp, "https://service.test/v1", "fake-key", None)
+    assert (
+        no_auth["credential_kind"],
+        no_auth["provider"],
+        no_auth["base_url"],
+        no_auth["api_mode"],
+    ) == ("no_auth", "custom", "http://127.0.0.1:8765/v1", "chat_completions")
+    assert (
+        keyed["credential_kind"],
+        keyed["provider"],
+        keyed["base_url"],
+        keyed["api_mode"],
+    ) == ("unknown", "custom", "https://service.test/v1", "chat_completions")
+
+
+def test_azure_foundry_string_and_entra_callable_arms(runtime_home, monkeypatch):
+    from hermes_cli import runtime_provider_backends as backends
+
+    monkeypatch.setattr(
+        rp,
+        "_get_model_config",
+        lambda: {
+            "provider": "azure-foundry",
+            "base_url": "https://resource.azure.com/openai",
+            "auth_mode": "api_key",
+        },
+    )
+    monkeypatch.setattr(
+        backends, "_azure_foundry_api_key", lambda _rp, _key: "fake-key"
+    )
+    monkeypatch.setattr(
+        backends, "_azure_entra_credentials", lambda _cfg: lambda: "fake-token"
+    )
+    entra_config = {
+        "provider": "azure-foundry",
+        "base_url": "https://resource.azure.com/openai",
+        "auth_mode": "entra_id",
+    }
+    entra = backends._resolve_azure_foundry_runtime(
+        requested_provider="azure-foundry", model_cfg=entra_config
+    )
+    string = backends._resolve_azure_foundry_runtime(
+        requested_provider="azure-foundry",
+        model_cfg=entra_config,
+        explicit_api_key="fake-key",
+    )
+    assert (
+        string["credential_kind"],
+        string["provider"],
+        string["base_url"],
+        string["api_mode"],
+    ) == (
+        "api_key",
+        "azure-foundry",
+        "https://resource.azure.com/openai",
+        "chat_completions",
+    )
+    assert (
+        entra["credential_kind"],
+        entra["provider"],
+        entra["base_url"],
+        entra["api_mode"],
+    ) == (
+        "oauth",
+        "azure-foundry",
+        "https://resource.azure.com/openai",
+        "chat_completions",
+    )
+
+
+def test_anthropic_azure_shortcut_is_unknown(runtime_home, monkeypatch):
+    monkeypatch.setattr(rp, "_azure_anthropic_env_key", lambda _cfg: "fake-key")
+    result = rp._resolve_requested_shortcuts(
+        "anthropic", None, "https://resource.azure.com/anthropic", None
+    )
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == (
+        "unknown",
+        "anthropic",
+        "https://resource.azure.com/anthropic",
+        "anthropic_messages",
+    )
+
+
+def test_registry_env_and_placeholder_arms_keep_provenance(runtime_home, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        rp,
+        "resolve_api_key_provider_credentials",
+        lambda provider: {
+            "api_key": "" if provider == "actual" else "fake-key",
+            "base_url": f"https://{provider}.test/v1",
+        },
+    )
+    monkeypatch.setattr(
+        rp,
+        "_config_base_url_for_provider",
+        lambda _cfg, provider: (
+            "http://127.0.0.1:8765/v1" if provider == "actual" else ""
+        ),
+    )
+    monkeypatch.setattr(rp, "is_actual_local_base_url", lambda _url: True)
+    monkeypatch.setattr(rp, "_owned_url_credential", lambda *_args: (False, ""))
+    monkeypatch.setattr(
+        rp, "_api_key_provider_api_mode", lambda *_args, **_kwargs: "chat_completions"
+    )
+    monkeypatch.setattr(rp, "_finalize_base_url", lambda _provider, _mode, url: url)
+    monkeypatch.setattr(rp, "_actual_url", lambda _provider, url: url)
+    monkeypatch.setattr(
+        rp,
+        "_actual_local_key",
+        lambda provider, key, _url: (
+            rp.ACTUAL_LOCAL_NOAUTH_PLACEHOLDER if provider == "actual" else key
+        ),
+    )
+    cfg = SimpleNamespace(api_key_env_vars=(), inference_base_url="")
+    local = rp._api_key_provider_runtime(
+        "actual", cfg, "actual", {"provider": "actual"}, "model-x"
+    )
+    keyed = rp._api_key_provider_runtime(
+        "lmstudio", cfg, "lmstudio", {"provider": "lmstudio"}, "model-x"
+    )
+    assert (
+        local["credential_kind"],
+        local["provider"],
+        local["base_url"],
+        local["api_mode"],
+    ) == ("no_auth", "actual", "http://127.0.0.1:8765/v1", "chat_completions")
+    assert (
+        keyed["credential_kind"],
+        keyed["provider"],
+        keyed["base_url"],
+        keyed["api_mode"],
+    ) == ("unknown", "lmstudio", "https://lmstudio.test/v1", "chat_completions")
+
+
+def test_openrouter_explicit_and_empty_candidates_are_unknown(
+    runtime_home, monkeypatch
+):
+    from hermes_cli import runtime_provider_backends as backends
+
+    monkeypatch.setattr(rp, "_get_model_config", dict)
+    monkeypatch.setattr(rp, "_resolves_to_custom", lambda _name: False)
+    monkeypatch.setattr(rp, "has_usable_secret", lambda value: bool(value))
+    monkeypatch.setattr(rp, "looks_like_openrouter_key", lambda _value: False)
+    monkeypatch.setattr(backends, "get_secret_str", lambda _name, _default="": "")
+    monkeypatch.setattr(
+        "hermes_cli.config.get_env_value_prefer_dotenv", lambda _name: ""
+    )
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider_custom._owning_entry_credential",
+        lambda *_args: (False, ""),
+    )
+    for explicit_key in ("opaque-explicit", None):
+        result = backends._resolve_openrouter_runtime(
+            requested_provider="openrouter", explicit_api_key=explicit_key
+        )
+        assert (
+            result["credential_kind"],
+            result["provider"],
+            result["base_url"],
+            result["api_mode"],
+        ) == ("unknown", "openrouter", rp.OPENROUTER_BASE_URL, "chat_completions")
+
+
+def test_moa_shortcut_has_no_credentials(runtime_home):
+    result = rp._resolve_requested_shortcuts("moa", None, None, None)
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == ("no_auth", "moa", "moa://local", "chat_completions")
+
+
+def test_vertex_shortcut_marks_deferred_and_eager_tokens_oauth(
+    runtime_home, monkeypatch
+):
+    from types import SimpleNamespace
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "agent.vertex_adapter",
+        SimpleNamespace(
+            get_vertex_config=lambda: ("fake-token", "https://vertex.test/v1"),
+            get_vertex_base_url=lambda: "https://vertex.test/v1",
+            vertex_access_token=lambda: "fake-token",
+        ),
+    )
+    import agent.vertex_adapter as vertex
+
+    eager = rp._resolve_vertex_runtime("vertex")
+    with rp.deferred_token_mint():
+        deferred = rp._resolve_vertex_runtime("vertex")
+    for result in (eager, deferred):
+        assert (
+            result["credential_kind"],
+            result["provider"],
+            result["base_url"],
+            result["api_mode"],
+        ) == ("oauth", "vertex", "https://vertex.test/v1", "chat_completions")
+
+
+def test_external_process_rung_marks_process_login(runtime_home, monkeypatch):
+    from hermes_cli import runtime_provider_backends as backends
+
+    monkeypatch.setattr(
+        rp,
+        "resolve_external_process_provider_credentials",
+        lambda *_args, **_kwargs: {
+            "credential_pool": None,
+            "base_url": "https://process.test",
+            "api_key": "fake-login",
+            "command": "provider-cli",
+            "args": ["serve"],
+            "source": "process",
+        },
+    )
+    result = backends._resolve_external_process_runtime("external", "external")
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == ("external_process", "external", "https://process.test", "chat_completions")
+
+
+@pytest.mark.parametrize(
+    ("provider", "placeholder", "expected"),
+    [
+        ("actual", rp.ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, "no_auth"),
+        ("lmstudio", rp.auth_mod.LMSTUDIO_NOAUTH_PLACEHOLDER, "no_auth"),
+        ("lmstudio", "fake-key", "unknown"),
+    ],
+)
+def test_explicit_registry_local_placeholder_and_key_arms(
+    runtime_home, monkeypatch, provider, placeholder, expected
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        rp, "resolve_api_key_provider_credentials", lambda _provider: {}
+    )
+    monkeypatch.setattr(
+        rp, "_api_key_provider_api_mode", lambda *_args, **_kwargs: "chat_completions"
+    )
+    monkeypatch.setattr(rp, "_finalize_base_url", lambda _provider, _mode, url: url)
+    monkeypatch.setattr(rp, "_actual_url", lambda _provider, url: url)
+    monkeypatch.setattr(rp, "_actual_local_key", lambda _provider, key, _url: key)
+    result = rp._explicit_api_key_provider(
+        provider,
+        SimpleNamespace(inference_base_url="", api_key_env_vars=()),
+        provider,
+        {"provider": provider},
+        placeholder,
+        f"https://{provider}.test/v1",
+        "model-x",
+    )
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == (expected, provider, f"https://{provider}.test/v1", "chat_completions")
+
+
+def test_minimax_oauth_rung_keeps_oauth_provenance(runtime_home, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        rp,
+        "PROVIDER_REGISTRY",
+        {"minimax-oauth": SimpleNamespace(auth_type="oauth_minimax")},
+    )
+    monkeypatch.setattr(
+        rp.auth_mod,
+        "resolve_minimax_oauth_runtime_credentials",
+        lambda: {
+            "api_key": "fake-token",
+            "base_url": "https://minimax.test/v1",
+            "source": "oauth",
+        },
+    )
+    result = rp._minimax_oauth_runtime("minimax-oauth", "minimax-oauth")
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == ("oauth", "minimax-oauth", "https://minimax.test/v1", "anthropic_messages")
+
+
+def test_custom_pool_and_placeholder_keep_distinct_provenance(
+    runtime_home, monkeypatch
+):
+    from hermes_cli import runtime_provider_custom as custom
+
+    monkeypatch.setattr(
+        custom, "_custom_pool_pick", lambda *_args: ("pool", object(), "fake-pool-key")
+    )
+    pool_result = custom._try_resolve_from_custom_pool(
+        "https://custom.test/v1", "custom"
+    )
+    no_auth = custom._custom_runtime(rp, "http://127.0.0.1:8765/v1", "", None)
+    keyed = custom._custom_runtime(rp, "https://custom.test/v1", "fake-key", None)
+    assert (
+        pool_result["credential_kind"],
+        pool_result["provider"],
+        pool_result["base_url"],
+        pool_result["api_mode"],
+    ) == ("pool", "custom", "https://custom.test/v1", "chat_completions")
+    assert (
+        no_auth["credential_kind"],
+        no_auth["provider"],
+        no_auth["base_url"],
+        no_auth["api_mode"],
+    ) == ("no_auth", "custom", "http://127.0.0.1:8765/v1", "chat_completions")
+    assert (
+        keyed["credential_kind"],
+        keyed["provider"],
+        keyed["base_url"],
+        keyed["api_mode"],
+    ) == ("unknown", "custom", "https://custom.test/v1", "chat_completions")
+
+
+@pytest.mark.parametrize(
+    ("candidate_env", "kind", "key", "expected"),
+    [
+        ("OPENROUTER_API_KEY", "api_key", "sk-or-v1-" + "a" * 32, "api_key"),
+        ("OPENROUTER_API_KEY", "unknown", "opaque-openrouter-key", "unknown"),
+        ("OPENAI_API_KEY", "unknown", "sk-or-v1-" + "c" * 32, "unknown"),
+    ],
+)
+def test_openrouter_candidate_provenance_tracks_selected_candidate(
+    runtime_home, monkeypatch, candidate_env, kind, key, expected
+):
+    from hermes_cli import runtime_provider_backends as backends
+
+    monkeypatch.setattr(rp, "_get_model_config", dict)
+    monkeypatch.setattr(rp, "_resolves_to_custom", lambda _name: False)
+    monkeypatch.setattr(rp, "has_usable_secret", lambda value: bool(value))
+    monkeypatch.setattr(
+        rp,
+        "looks_like_openrouter_key",
+        lambda value: str(value).startswith("sk-or-v1-"),
+    )
+    monkeypatch.setattr(backends, "get_secret_str", lambda _name, _default="": "")
+    monkeypatch.setattr(
+        "hermes_cli.config.get_env_value_prefer_dotenv",
+        lambda name: key if name == candidate_env else "",
+    )
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider_custom._owning_entry_credential",
+        lambda *_args: (False, ""),
+    )
+    result = backends._resolve_openrouter_runtime(requested_provider="openrouter")
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == (expected, "openrouter", rp.OPENROUTER_BASE_URL, "chat_completions")
+
+
+@pytest.mark.parametrize(
+    "candidate", ["explicit", "config_key", "key_env", "host_env", "empty"]
+)
+def test_openrouter_custom_candidates_remain_unknown(
+    runtime_home, monkeypatch, candidate
+):
+    from hermes_cli import runtime_provider_backends as backends
+    from hermes_cli import runtime_provider_custom as custom
+
+    base_url = "https://custom.test/v1"
+    config = {"provider": "custom", "base_url": base_url}
+    if candidate == "config_key":
+        config["api_key"] = "fake-config-key"
+    monkeypatch.setattr(rp, "_get_model_config", lambda: config)
+    monkeypatch.setattr(rp, "_resolves_to_custom", lambda _name: False)
+    monkeypatch.setattr(
+        rp, "_config_base_url_trustworthy_for_bare_custom", lambda *_args: True
+    )
+    monkeypatch.setattr(rp, "has_usable_secret", lambda value: bool(value))
+    monkeypatch.setattr(
+        custom,
+        "_model_cfg_key_env_for",
+        lambda *_args: "fake-env-key" if candidate == "key_env" else "",
+    )
+    monkeypatch.setattr(
+        rp,
+        "_host_gated_env_key_candidates",
+        lambda *_args, **_kwargs: ["fake-host-key"] if candidate == "host_env" else [],
+    )
+    monkeypatch.setattr(backends, "get_secret_str", lambda _name, _default="": "")
+    monkeypatch.setattr(
+        "hermes_cli.config.get_env_value_prefer_dotenv", lambda _name: ""
+    )
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider_custom._owning_entry_credential",
+        lambda *_args: (False, ""),
+    )
+    monkeypatch.setattr(
+        rp, "_try_resolve_from_custom_pool", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        rp, "_resolve_plain_custom_api_mode", lambda *_args: "chat_completions"
+    )
+    supplied = "fake-explicit-key" if candidate == "explicit" else None
+    result = backends._resolve_openrouter_runtime(
+        requested_provider="custom",
+        explicit_api_key=supplied,
+        explicit_base_url=base_url if candidate == "explicit" else None,
+    )
+    expected_kind = "no_auth" if candidate == "empty" else "unknown"
+    assert (
+        result["credential_kind"],
+        result["provider"],
+        result["base_url"],
+        result["api_mode"],
+    ) == (expected_kind, "custom", base_url, "chat_completions")
