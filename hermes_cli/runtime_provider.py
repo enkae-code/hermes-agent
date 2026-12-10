@@ -1308,8 +1308,56 @@ def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url
     return _tag(rt, requested_provider) or rt
 
 
+def check_static_endpoint(url: str) -> None:
+    if not isinstance(url, str) or url.rstrip('/') != OPENROUTER_BASE_URL:
+        raise ValueError('route_lock_unsupported')
+
+
+def static_openrouter_model(config: dict) -> str:
+    """Only certify the literal owner route, before defaults, alias expansion or local discovery."""
+    block = config.get('model')
+    if (not isinstance(block, dict) or block.get('provider') != 'openrouter'
+            or block.keys() - {'default', 'provider', 'base_url', 'api_mode', 'context_length'}
+            or block.get('api_mode', 'chat_completions') != 'chat_completions'
+            or any(config.get(k) not in (None, [], {}, '') for k in ('fallback_model', 'fallback_providers'))):
+        raise ValueError('route_lock_unsupported')
+    if 'base_url' in block:
+        check_static_endpoint(block['base_url'])
+    model = block.get('default')
+    if (not isinstance(model, str) or len(model) > 256
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?', model)
+            or model.lower() in ('auto', 'openrouter/auto', 'openrouter/free') or model in (config.get('model_aliases') or {})):
+        raise ValueError('route_lock_unsupported')
+    return model
+
+
+def _resolve_static_openrouter(requested, target_model, explicit_api_key, explicit_base_url):
+    from hermes_cli.runtime_provider_custom import builtin_named_entries, named_custom_provider_config_path
+
+    config = _FROZEN_RUNTIME_CONFIG.get()
+    if (config is None or requested != 'openrouter' or target_model != static_openrouter_model(config)
+            or explicit_api_key is not None or explicit_base_url is not None):
+        raise ValueError('route_lock_unsupported')
+    _raise_if_provider_disabled(requested)
+    if (named_custom_provider_config_path(requested, config) is not None
+            or any(not isinstance(entry, dict) or entry.keys() - {'enabled'}
+                   for entry in builtin_named_entries(requested, config.get('providers', {})).values())
+            or _openrouter_should_use_pool(requested, config['model'], None, None)):
+        raise ValueError('route_lock_unsupported')
+    runtime = _resolve_openrouter_runtime(requested_provider=requested, static_admission=True)
+    if (runtime.get('credential_kind') != 'api_key'
+            or type(runtime.get('api_key')) is not str or not has_usable_secret(runtime['api_key'])
+            or not re.fullmatch(r'[!-~]+', runtime['api_key']) or any(callable(v) for v in runtime.values())
+            or runtime.get('base_url') != OPENROUTER_BASE_URL or runtime.get('provider') != 'openrouter'
+            or runtime.get('api_mode') != 'chat_completions'
+            or runtime.keys() - {'credential_kind', 'api_key', 'base_url', 'provider', 'api_mode', 'source'}):
+        raise ValueError('route_lock_unsupported')
+    return runtime
+
+
 def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_key: Optional[str] = None,
-                             explicit_base_url: Optional[str] = None, target_model: Optional[str] = None) -> dict[str, Any]:
+                             explicit_base_url: Optional[str] = None, target_model: Optional[str] = None,
+                             static_admission: bool = False) -> dict[str, Any]:
     """Resolve runtime provider credentials for agent execution. Ladder (order is behavior — each
     rung returns or raises, else falls to the next):
       1. disabled-provider guard (``providers.<name>.enabled: false``)
@@ -1326,6 +1374,8 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
          api_mode to ``codex_app_server``; the rung's credential/endpoint is then not used
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
+    if static_admission:
+        return _resolve_static_openrouter(requested, target_model, explicit_api_key, explicit_base_url)
     requested_provider = resolve_requested_provider(requested)
     from hermes_cli.left_core_migration import recover_for_provider
     recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving

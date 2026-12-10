@@ -1,12 +1,14 @@
 """Locked create must refuse before touching the session store or starting launch work."""
 
+import asyncio
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import socket
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, Mock
 
 import pytest
 import pytest_asyncio
@@ -53,7 +55,9 @@ class RouteOwner:
                 "SELECT count(*) FROM state_meta WHERE key GLOB ?",
                 (policy_key() + "*",),
             ).fetchone()[0]
+            routing = conn.execute("SELECT count(*) FROM gateway_routing").fetchone()[0]
         return {
+            "routing": routing,
             "rows": db.sessions.count_sessions(),
             "bindings": bindings,
             "live": len(self.authority.sessions),
@@ -247,8 +251,8 @@ async def test_locked_create_requires_native_ticket(route_owner):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_enabled_locked_create_fails_closed_until_admission(route_owner):
-    await route_owner.refused("route_lock_unavailable")
+async def test_enabled_locked_create_requires_request_id(route_owner):
+    assert (await route_owner.refused("invalid_params"))["field"] == "request_id"
     await _assert_unadvertised(route_owner)
 
 
@@ -272,3 +276,222 @@ def test_stage_local_session_checks_its_own_switch(route_owner):
             route_owner.remote.actor,
             route_owner.params(fallback="none"),
         )
+
+
+_URL = "https://openrouter.ai/api/v1"
+_KEY = "sk-or-v1-" + "x" * 32
+
+
+@pytest.fixture
+def admission_profile(route_owner, monkeypatch):
+    from hermes_cli import config, left_core_migration, runtime_provider as rp
+
+    for name in (
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "CUSTOM_BASE_URL",
+    ):
+        # setenv first so teardown restores the original state: a plain create's session inventory loads the
+        # profile .env into os.environ (load_hermes_dotenv), which delenv alone would leave behind.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for module, name in (
+        (rp, "load_pool"),
+        (rp, "_auto_detect_local_model"),
+        (left_core_migration, "recover_for_provider"),
+    ):
+        edge = Mock(side_effect=AssertionError(name))
+        monkeypatch.setattr(module, name, edge)
+        route_owner.calls[name] = edge
+    reads = Mock(wraps=config.get_env_value_prefer_dotenv)
+    monkeypatch.setattr(config, "get_env_value_prefer_dotenv", reads)
+
+    def configure(model=None, root=None, env=None):
+        settings = {
+            "model": {
+                "provider": "openrouter",
+                "default": "vendor/model",
+                "context_length": 4096,
+                **(model or {}),
+            },
+            "platform_toolsets": {"cli": []},
+            **(root or {}),
+        }
+        (route_owner.home / "config.yaml").write_text(json.dumps(settings))
+        values = {
+            "OPENROUTER_BASE_URL": _URL,
+            "OPENROUTER_API_KEY": _KEY,
+            **(env or {}),
+        }
+        (route_owner.home / ".env").write_text(
+            "".join(f"{k}={v}\n" for k, v in values.items() if v is not None)
+        )
+        reads.reset_mock()
+        return reads
+
+    return configure
+
+
+async def _check_admission(owner, reason):
+    before = owner.counts()
+    edges = {
+        k: v.call_count
+        for k, v in owner.calls.items()
+        if k not in ("_read_ctx", "resolve_runtime_provider")
+    }
+    reply = await owner.rpc(
+        "session.create", owner.params(request_id="fixture-admission", fallback="none")
+    )
+    assert reply["error"]["data"] == {"reason": reason, "field": "fallback"}
+    assert owner.counts() == before
+    assert {k: owner.calls[k].call_count for k in edges} == edges
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize(
+    "case,model,root,env",
+    [
+        ("oauth", {"provider": "openai-codex"}, {}, {}),
+        ("oauth-like", {}, {}, {"OPENROUTER_API_KEY": "fake-oauth-token"}),
+        ("explicit-oauth-like", {"api_key": "fake-oauth-token"}, {}, {}),
+        (
+            "legacy-oauth-like",
+            {},
+            {},
+            {
+                "OPENROUTER_API_KEY": None,
+                "OPENAI_API_KEY": "fake-oauth-token",
+                "OPENAI_BASE_URL": _URL,
+            },
+        ),
+        ("secret-reference", {}, {}, {"OPENROUTER_API_KEY": "op://test/item/key"}),
+        ("legacy", {}, {}, {"OPENROUTER_API_KEY": None, "OPENAI_API_KEY": _KEY}),
+        ("missing", {}, {}, {"OPENROUTER_API_KEY": None}),
+        ("unknown", {"provider": "unknown"}, {}, {}),
+        ("auto-provider", {"provider": "auto"}, {}, {}),
+        ("auto-model", {"default": "openrouter/auto"}, {}, {}),
+        ("local", {"provider": "custom", "base_url": "http://localhost/v1"}, {}, {}),
+        ("wrong-path", {"base_url": _URL + "/wrong"}, {}, {}),
+        ("userinfo", {"base_url": "https://fixture@openrouter.ai/api/v1"}, {}, {}),
+        ("query", {"base_url": _URL + "?fixture"}, {}, {}),
+        ("fragment", {"base_url": _URL + "#fixture"}, {}, {}),
+        ("port", {"base_url": "https://openrouter.ai:443/api/v1"}, {}, {}),
+        ("leading-space", {"base_url": " " + _URL}, {}, {}),
+        ("mirror", {}, {}, {"CUSTOM_BASE_URL": "https://mirror.invalid/v1"}),
+        ("pool-env", {}, {}, {"OPENROUTER_BASE_URL": None}),
+        ("pool-manual", {"base_url": _URL}, {}, {"OPENROUTER_BASE_URL": None}),
+        ("disabled", {}, {"providers": {"openrouter": {"enabled": False}}}, {}),
+        (
+            "process-shadow",
+            {},
+            {"providers": {"openrouter": {"base_url": _URL, "command": "fixture"}}},
+            {},
+        ),
+        ("app-server", {"openai_runtime": "codex_app_server"}, {}, {}),
+        (
+            "app-server-shadow",
+            {},
+            {
+                "providers": {
+                    "openrouter": {"base_url": _URL, "api_mode": "codex_app_server"}
+                }
+            },
+            {},
+        ),
+        ("key-cmd", {"key_cmd": "fixture"}, {}, {}),
+        ("header", {"extra_headers": {"Authorization": "fixture"}}, {}, {}),
+        (
+            "missing-primary-with-backup",
+            {},
+            {"fallback_providers": [{"provider": "openai-codex", "model": "backup"}]},
+            {"OPENROUTER_API_KEY": None},
+        ),
+        (
+            "legacy-backup",
+            {},
+            {"fallback_model": {"provider": "custom", "model": "backup"}},
+            {},
+        ),
+        ("malformed-backup", {}, {"fallback_providers": False}, {}),
+    ],
+)
+async def test_locked_create_refuses_unsupported_without_provider_or_store_work(
+    route_owner, admission_profile, case, model, root, env
+):
+    if case == "pool-manual":
+        from hermes_cli.auth import write_credential_pool
+
+        write_credential_pool(
+            "openrouter",
+            [
+                {
+                    "id": "fixture",
+                    "source": "manual",
+                    "auth_type": "api_key",
+                    "access_token": _KEY,
+                }
+            ],
+        )
+    reads = admission_profile(model, root, env)
+    await _check_admission(route_owner, "route_lock_unsupported")
+    names = [c.args[0] for c in reads.call_args_list]
+    if case == "legacy":
+        assert "OPENAI_API_KEY" in names
+    if case in ("wrong-path", "mirror", "missing-primary-with-backup"):
+        assert "OPENROUTER_API_KEY" not in names and "OPENAI_API_KEY" not in names
+    resolver = route_owner.calls["resolve_runtime_provider"]
+    before = resolver.call_count
+    assert "result" in await route_owner.rpc(
+        "session.create", route_owner.params(request_id="fixture-admission")
+    )
+    # Resume/info may inspect the normal route. None of those calls is a lock admission.
+    assert not any(
+        call.kwargs.get("static_admission") for call in resolver.call_args_list[before:]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_locked_create_admits_only_unpooled_openrouter(
+    route_owner, admission_profile
+):
+    reads = admission_profile()
+    await _check_admission(route_owner, "route_lock_receipt_unavailable")
+    assert route_owner.calls["resolve_runtime_provider"].call_count == 1
+    names = [c.args[0] for c in reads.call_args_list]
+    assert names.count("OPENROUTER_API_KEY") == 1 and "OPENAI_API_KEY" not in names
+    admission_profile({"base_url": _URL}, env={"OPENROUTER_BASE_URL": None})
+    await _check_admission(route_owner, "route_lock_unsupported")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize("reason", ["runtime_draining", "stale_epoch"])
+async def test_locked_admission_rechecks_owner_after_key_read(
+    route_owner, admission_profile, reason
+):
+    owner = route_owner.authority
+    before = route_owner.counts()
+
+    def change_owner(name):
+        if name == "OPENROUTER_API_KEY":
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            if reason == "stale_epoch":
+                owner.persistence.runtime.begin_epoch(instance_id="replacement")
+            else:
+                owner.retiring = True
+        return DEFAULT
+
+    admission_profile().side_effect = change_owner
+    try:
+        reply = await route_owner.rpc(
+            "session.create", route_owner.params(request_id="race", fallback="none")
+        )
+        assert reply["error"]["data"]["reason"] == reason
+        assert route_owner.counts() == before
+    finally:
+        owner.retiring = False

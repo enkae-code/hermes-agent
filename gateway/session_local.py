@@ -303,6 +303,42 @@ def staged_creation_follows(authority, actor, request_id):
     return isinstance(request, dict) and request.get('follow_profile_config') is True
 
 
+def _stage_locked_session(authority, actor, params, *, client_local):
+    """Read the owner route once, outside the reservation transaction and before any launch binding."""
+    from dataclasses import replace
+    from gateway.session_policy import build_policy
+    from gateway.session_worker_construct import route_runtime
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.runtime_provider import static_openrouter_model
+    from persistence.authority.bindings import local_session_id
+
+    request_id = params.get('request_id')
+    if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
+        raise AuthorityRefusal('invalid_params', field='request_id')
+    authority._require_admission_open()
+    store = authority_persistence(authority)
+    sid = local_session_id(authority.profile_id, actor.subject, request_id)
+    if store.sessions.get(sid) is not None:
+        raise AuthorityRefusal('admission_conflict')  # no stored lock can exist before 1b3
+    home = store.scope.profile_dir
+    with profile_env_scope(home):
+        try:
+            config = load_user_config_effective(home / 'config.yaml', fail_closed=True)
+            model = static_openrouter_model(config)
+        except Exception:
+            raise AuthorityRefusal('route_lock_unsupported', field='fallback') from None
+        policy = build_policy(params, config, private_secrets={}, workspace_posture=True, client_local=client_local)
+        policy = replace(policy, model=model)
+        try:
+            route_runtime(policy, config, policy.model, None, static_admission=True)
+        except Exception:
+            raise AuthorityRefusal('route_lock_unsupported', field='fallback') from None
+    authority._require_admission_open()
+    if store.runtime.current_epoch() != authority.epoch:
+        raise AuthorityRefusal('stale_epoch')
+    raise AuthorityRefusal('route_lock_receipt_unavailable', field='fallback')  # 1b3 replaces this refusal
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                         client_local=False, desktop_local=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
@@ -324,12 +360,13 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             raise AuthorityRefusal('route_lock_owner_required')
         if any(name in params for name in ('title', 'hidden')) or params.get('skills'):
             raise AuthorityRefusal('route_lock_launch_restricted')
-        if any(params.get(name) is not None for name in
-               ('provider', 'model', 'base_url', 'api_key', 'client_env')):
+        if any(name in params for name in ('provider', 'model', 'base_url', 'api_key', 'client_env')):
             raise AuthorityRefusal('route_lock_launch_restricted')
-        if params.get('accept_hooks') is True:
+        if (trusted_policy is not None or trusted_secrets is not None or skills_prompt is not None
+                or params.get('source') == 'a2a' or any(params.get(name) is True for name in
+                   ('accept_hooks', 'safe_mode', 'ignore_user_config', 'follow_profile_config'))):
             raise AuthorityRefusal('route_lock_launch_restricted')
-        raise AuthorityRefusal('route_lock_unavailable')
+        return _stage_locked_session(authority, actor, params, client_local=client_local)
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
     from gateway.run import _resolve_gateway_model
     from dataclasses import replace

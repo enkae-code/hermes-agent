@@ -166,25 +166,6 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
 _TEARDOWNS: set = set()  # running connection teardowns; one whose caller was cancelled has no other owner
 
 
-def _validate_locked_create(connection, params, title):
-    if connection.actor.profile_id != connection.authority.profile_id:
-        raise AuthorityRefusal('profile_mismatch')
-    if 'session:create' not in connection.actor.capabilities:
-        raise AuthorityRefusal('permission_denied')
-    if not connection.native_owner:
-        raise AuthorityRefusal('route_lock_owner_required')
-    if title is not None or 'title' in params or 'hidden' in params:
-        raise AuthorityRefusal('route_lock_launch_restricted')
-    if params.get('skills'):
-        raise AuthorityRefusal('route_lock_launch_restricted')
-    if any(params.get(name) is not None for name in
-           ('provider', 'model', 'base_url', 'api_key', 'client_env')):
-        raise AuthorityRefusal('route_lock_launch_restricted')
-    if params.get('accept_hooks') is True:
-        raise AuthorityRefusal('route_lock_launch_restricted')
-    raise AuthorityRefusal('route_lock_unavailable')
-
-
 def _log_abandoned_teardown(task):
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
@@ -597,8 +578,8 @@ class AuthorityConnection:
         locked = params.get('fallback') == 'none'
         if locked and not self.authority.allow_route_lock_create:
             raise AuthorityRefusal('route_lock_disabled')
-        if locked:
-            _validate_locked_create(self, params, title)
+        if locked and title is not None:
+            raise AuthorityRefusal('route_lock_launch_restricted')
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
         from gateway.session_local_title import resolve_titled_session, title_new_session
@@ -607,7 +588,7 @@ class AuthorityConnection:
         store = authority_persistence(self.authority)
         # Bot Mode's forever-chat mint: born hidden from the sidebar. `follow_profile_config` stays in
         # the frozen request: the policy re-reads the profile's current route every turn.
-        hidden = params.pop('hidden', False)
+        hidden = False if locked else params.pop('hidden', False)
         if type(hidden) is not bool:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
         ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
@@ -620,7 +601,7 @@ class AuthorityConnection:
             params.setdefault('follow_profile_config', True)
         if not ref:
             skills_prompt = None
-            if 'skills' in params:
+            if not locked and 'skills' in params:
                 # Skill files are read off the owner loop, once per NEW session (a retried
                 # request_id resumes the frozen policy and never re-renders).
                 from persistence.authority.bindings import local_session_id
@@ -630,9 +611,18 @@ class AuthorityConnection:
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
-            ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
-                                      client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+            stage = partial(stage_local_session, self.authority, self.actor, params, skills_prompt=skills_prompt,
+                            client_local=self.native_owner, desktop_local=getattr(self.transport, 'desktop_local', False))
+            if locked:
+                epoch = self.authority.epoch
+                try:
+                    ref = await asyncio.to_thread(stage)  # inherits dispatch's owner scope
+                finally:
+                    self.authority._require_admission_open()
+                    if self.authority.epoch != epoch:
+                        raise AuthorityRefusal('stale_epoch')
+            else:
+                ref = stage()
             if isinstance(ref, dict):
                 # The creation commit runs off the owner loop: a held writer must not freeze
                 # every session behind one new chat (N50).
@@ -672,7 +662,7 @@ class AuthorityConnection:
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1'],
                 'session_create': {'sources': sorted(SURFACES),
-                                   'parameters': sorted(CREATE_FIELDS | {'title'})},
+                                   'parameters': sorted((CREATE_FIELDS - {'fallback'}) | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
                 'skin': await asyncio.to_thread(resolved_skin)}
 

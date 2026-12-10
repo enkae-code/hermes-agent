@@ -152,7 +152,7 @@ def _dict_list(value):
     return value is None or (isinstance(value, list) and all(isinstance(e, dict) for e in value))
 
 
-def route_runtime(policy, frozen, model, key, *, fallback=True):
+def route_runtime(policy, frozen, model, key, *, fallback=True, static_admission=False):
     """``(runtime, fallback_entry)`` for a launch-policy route: the session's FROZEN config and launch
     credential, walking its own fallback chain on an AuthError unless ``fallback=False`` (a session
     control asking which route the session itself runs). The one resolver an in-process turn
@@ -163,6 +163,10 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
     provider = (frozen.get('model') or {}).get('provider')
     launch_url = json.loads(policy.request_json).get('base_url')
+    if static_admission:
+        with frozen_runtime_config(frozen):
+            return resolve_runtime_provider(requested=provider, target_model=model, explicit_api_key=key,
+                explicit_base_url=launch_url, static_admission=True), None
     if launch_url:
         # The creation request is immutable identity, not the current selection: once a canonical
         # model mutation moved the route off the launch endpoint, the policy's selection wins.
