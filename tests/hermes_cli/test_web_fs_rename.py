@@ -15,6 +15,7 @@ from hermes_cli import ssh_workspace_fs, web_server
 from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_cli.web_routers import files as file_routes
 from hermes_cli.web_routers import webapp_relay_proxy
+from tests.hermes_cli._in_process import in_process_transport
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 
 
@@ -531,7 +532,7 @@ def test_webapp_relay_forwards_fs_rename_to_saved_gateway(tmp_path, monkeypatch)
     monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: None)
     monkeypatch.setattr(file_routes, "load_config", lambda: {"terminal": {"backend": "local"}})
 
-    remote_transport = httpx.ASGITransport(app=served.server.app)
+    remote_transport = in_process_transport(served.server.app)
     monkeypatch.setattr(
         webapp_relay_proxy,
         "relay_client",
