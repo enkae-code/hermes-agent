@@ -847,6 +847,73 @@ async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, 
     await _check_cold_refusal(owner, saved, case)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_locked_reasoning_edit_preserves_frozen_base_url(route_owner, admission_profile):
+    from dataclasses import asdict
+    from gateway.session_mutation_policy import prepare_reasoning
+    from persistence.authority.runtime import PreparedMutation, parse_mutation
+
+    owner = route_owner
+    authority = owner.authority
+    db = authority.persistence
+    admission_profile({"base_url": _URL})
+    params = owner.params(source="acp", request_id="frozen", fallback="none")
+    sid = (await owner.rpc("session.create", params))["result"]["session_id"]
+    row = db.sessions.get(sid)
+    raw = db.state_meta.get(policy_key(sid))
+    payload = {"effort": "high"}
+    fields = dict(session_id=sid, principal_id="owner", request_id="reasoning",
+                  expected_revision=row.runtime_revision, expected_generation=row.runtime_generation,
+                  command=parse_mutation("reasoning", payload))
+    snapshot = db.runtime.prepare_mutation(authority.epoch, **fields)
+    edit = await prepare_reasoning(authority, authority.sessions[sid], payload, {"snapshot": asdict(snapshot)})
+    policy = edit["policy"]
+    config = json.loads(policy["config_json"])
+    # A trailing slash is a valid OpenRouter endpoint but is still a change to the frozen config.
+    config["model"]["base_url"] += "/"
+
+    def commit(candidate):
+        return db.runtime.mutate(authority.epoch, **fields, owner=None,
+                                 prepared=PreparedMutation(snapshot, {"policy": candidate}))
+
+    with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
+        commit(dict(policy, config_json=json.dumps(config)))
+    assert db.state_meta.get(policy_key(sid)) == raw
+    assert db.sessions.get(sid) == row
+    assert commit(policy).result["effort"] == "high"
+    assert db.bindings.receipt(sid).policy["config_json"] == policy["config_json"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_locked_restore_refuses_legacy_route_identity(route_owner, admission_profile):
+    from gateway.session_authorities import SessionAuthorities
+    from gateway.session_local_recovery import restore_local_session
+
+    owner = route_owner
+    authority = owner.authority
+    db = authority.persistence
+    registry = SessionAuthorities(owner.home.parent)
+    registry.add(owner.home, authority, name="alpha")
+    authority.runner.session_authorities = registry
+    authority.runner.session_store.config.multiplex_profiles = True
+    admission_profile(root={"terminal": {"cwd": str(owner.home)}})
+    params = owner.params(source="acp", request_id="route-identity", fallback="none")
+    sid = (await owner.rpc("session.create", params))["result"]["session_id"]
+    receipt = json.loads(db.state_meta.get(policy_key(sid)))
+    assert receipt["route"].startswith("agent:alpha:local:")
+    # Ordinary recovery promotes this matching legacy route/entry pair. A sealed receipt must not.
+    receipt["entry"]["session_key"] = receipt["route"] = receipt["route"].replace("agent:alpha:", "agent:main:", 1)
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        "UPDATE state_meta SET value=? WHERE key=?", (json.dumps(receipt), policy_key(sid))))
+    authority.sessions.pop(sid)
+    before = owner.counts()
+    with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
+        restore_local_session(authority, sid)
+    assert sid not in authority.sessions and owner.counts() == before
+
+
 async def _check_cold_refusal(owner, saved, case):
     # Only these recovery cases plant corruption. The donor is a separately minted owner-bound receipt.
     authority = owner.authority
