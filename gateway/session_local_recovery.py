@@ -103,7 +103,7 @@ def _with_untracked_compression(authority, sid, receipt):
         schedule_adoption(authority, sid, receipt)
         raise _CatchUpPending('storage_unavailable')
     _adopt(authority, sid, receipt)
-    return _stored_receipt(authority, sid)
+    return owned_receipt(authority, sid)[0]
 
 
 def _promote_legacy_local_route(receipt, source, route):
@@ -172,6 +172,18 @@ def owned_receipt(authority, sid):
         raise ValueError('identity mismatch')
     source = local_source(authority, chat_id, receipt['principal_id'])
     route = authority.runner.session_store._generate_session_key(source)
+    from gateway.session_policy import restore_policy
+    from gateway.session_route_lock import verify_seal
+    policy = restore_policy(receipt['policy'])
+    if policy.route_lock_json is not None:
+        store = authority_persistence(authority)
+        if (receipt['profile_id'] != authority.profile_id or receipt['profile_id'] != str(store.scope.profile_dir)
+                or receipt['route'] != route
+                or 'legacy_session_id' in receipt or receipt['lineage'][:1] != [sid]
+                or receipt['entry']['origin'] != source.to_dict()):
+            raise AuthorityRefusal('storage_unavailable')
+        identity = [receipt['profile_id'], receipt['principal_id'], receipt['request_id'], sid, route]
+        verify_seal(store, identity, json.loads(policy.route_lock_json))
     return receipt, source, route, _checked_entry(authority, receipt, source, route)
 
 

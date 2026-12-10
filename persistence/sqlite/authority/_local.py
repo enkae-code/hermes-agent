@@ -132,7 +132,8 @@ def local_receipt(holder, session_id):
     if row is None:
         raise AuthorityRefusal('storage_unavailable')
     try:
-        value = json.loads(row[0])
+        from gateway.session_route_lock import unique_members
+        value = json.loads(row[0], object_pairs_hook=unique_members)
         if not isinstance(value, dict):
             raise ValueError('invalid receipt')
         return value

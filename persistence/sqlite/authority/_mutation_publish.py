@@ -104,7 +104,12 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
                        (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
         raise AuthorityRefusal('runtime_coordination_required')
-    saved = json.loads(row[0])
+    from gateway.session_route_lock import require_unlocked, unique_members
+    try:
+        saved = json.loads(row[0], object_pairs_hook=unique_members)
+    except (ValueError, TypeError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    require_unlocked(saved['policy'])
     target = validate_local_lineage(conn, saved)
     require_idle(holder, conn, list({session_id, target}))
     request_id = prepared['request_id'] if prepared else 'branch:' + uuid.uuid4().hex

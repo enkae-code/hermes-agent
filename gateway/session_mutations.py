@@ -221,6 +221,16 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
     live = authority.sessions.get(ref.session_id)
     store = authority_persistence(authority)
 
+    if operation in {'branch', 'model'}:
+        from gateway.session_route_lock import require_unlocked
+
+        def check_parent():
+            # Cold history can branch without a local receipt. A present but unreadable
+            # receipt is not history: refuse before editor discovery or a deferred model pick.
+            if store.bindings.binding_marks(ref.session_id).policy:
+                require_unlocked(store.bindings.receipt(ref.session_id).policy)
+        await asyncio.to_thread(check_parent)
+
     def live_guard():
         if operation in _METADATA or operation == 'import':
             return None

@@ -66,7 +66,8 @@ def advance_local_target(conn, parent_session_id, child_session_id, *, entry=Non
             raise AuthorityRefusal('storage_unavailable')
         return
     try:
-        receipt = json.loads(raw[0])
+        from gateway.session_route_lock import unique_members
+        receipt = json.loads(raw[0], object_pairs_hook=unique_members)
         if (receipt['session_id'] != logical_id or receipt['entry']['session_id'] != parent_session_id
                 or receipt['principal_id'] != parent['user_id'] or receipt['route'] != parent['session_key']):
             raise AuthorityRefusal('storage_unavailable')

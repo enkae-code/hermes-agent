@@ -55,6 +55,8 @@ async def prepare_model(authority, live, payload, prepared):
     from hermes_cli.model_switch import apply_model_selection, switch_model
     from hermes_cli.config import get_compatible_custom_providers
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
+    if old.route_lock_json is not None:
+        raise AuthorityRefusal('route_lock_unsupported')
     config, current = _current_route(authority, live, old)
     reset = is_model_reset(payload)
     if reset:

@@ -1169,8 +1169,8 @@ def restore_policy(data):
             if not isinstance(value, dict):
                 raise _policy_refused(name, 'the stored policy object is not a JSON object')
             if name == 'request_json':
-                from gateway.session_route_lock import checked_lock
-                checked_lock(policy.route_lock_json, value, policy.model)
+                from gateway.session_route_lock import policy_lock
+                policy_lock(data)
         terminal = json.loads(policy.terminal_json)
         if terminal_uses_host_cwd(terminal) and terminal.get('TERMINAL_CWD') != policy.cwd:
             raise _policy_refused('terminal_json', 'TERMINAL_CWD does not match the stored cwd')

@@ -19,7 +19,11 @@ def local_snapshot(holder, conn, session_id):
     row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
         raise AuthorityRefusal('runtime_coordination_required')
-    saved = json.loads(row[0])
+    from gateway.session_route_lock import unique_members
+    try:
+        saved = json.loads(row[0], object_pairs_hook=unique_members)
+    except (ValueError, TypeError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
     target = validate_local_lineage(conn, saved)
     require_target_advanceable(holder, conn, list({session_id, target}))
     revision = conn.execute('SELECT runtime_revision FROM sessions WHERE id=?', (target,)).fetchone()[0]
@@ -35,11 +39,43 @@ def validate_prepared(holder, conn, session_id, prepared):
     return current
 
 
-def _commit_policy(holder, conn, session_id, prepared):
+def _check_policy_update(old, new, *, model_pick):
+    from gateway.session_route_lock import policy_lock
+    locked = policy_lock(old) is not None
+    if model_pick and locked:
+        raise AuthorityRefusal('route_lock_unsupported')
+    # Each side must agree with its own fallback marker; even two well-formed locks
+    # are not interchangeable. A missing field in a pre-lock receipt means unlocked.
+    policy_lock(new)
+    if old.get('route_lock_json') != new.get('route_lock_json'):
+        raise AuthorityRefusal('storage_unavailable')
+    if locked:
+        # Only metadata is editable. Reasoning pins are the only supported edits inside
+        # the frozen config: never carry a proposed endpoint, provider or fallback over.
+        def frozen(policy):
+            config = json.loads(policy['config_json'])
+            for section, keys in (('agent', ('reasoning_effort', 'reasoning_overrides')), ('session_pins', ('reasoning',))):
+                if isinstance(config.get(section), dict):
+                    for key in keys:
+                        config[section].pop(key, None)
+                    if not config[section]:
+                        del config[section]
+            terminal = json.loads(policy['terminal_json'])
+            terminal.pop('TERMINAL_CWD', None)
+            # The lock bytes were compared separately above; unlike metadata they are never editable.
+            compared = {'route_lock_json', 'config_json', 'terminal_json'}
+            metadata = {'cwd', 'toolsets', 'editor_mcp_json', 'edit_approval_policy'}
+            return config, terminal, {k: v for k, v in policy.items() if k not in compared | metadata}
+        if frozen(old) != frozen(new):
+            raise AuthorityRefusal('storage_unavailable')
+
+
+def _commit_policy(holder, conn, session_id, prepared, *, model_pick=False):
     """Write the prepared policy over the snapshot it was derived from and bump the generation."""
     from ..conversation._store.local import POLICY_PREFIX
     snapshot = validate_prepared(holder, conn, session_id, prepared)
     saved = snapshot['receipt']
+    _check_policy_update(saved['policy'], prepared['policy'], model_pick=model_pick)
     saved['policy'] = prepared['policy']
     conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(saved), POLICY_PREFIX + session_id))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
@@ -48,7 +84,7 @@ def _commit_policy(holder, conn, session_id, prepared):
 
 
 def model_in_transaction(holder, conn, session_id, payload, prepared):
-    snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
+    snapshot, generation = _commit_policy(holder, conn, session_id, prepared, model_pick=True)
     model = prepared['policy']['model']
     config = json.loads(prepared['policy']['config_json'])['model']
     target = snapshot['target']

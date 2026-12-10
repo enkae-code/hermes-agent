@@ -35,18 +35,20 @@ class RouteOwner:
     remote: AuthorityConnection
     ws: WebSocketTestSession
     calls: dict
+    client: TestClient
     frames: list = field(default_factory=list)
 
     def params(self, **fields):
         return {"source": "cli", "cwd": str(self.home), "toolsets": [], **fields}
 
-    async def rpc(self, method, params, *, native=True):
+    async def rpc(self, method, params, *, native=True, ws=None):
         frame = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         if not native:
             return await self.remote.dispatch(frame)
-        self.ws.send_json(frame)
+        ws = self.ws if ws is None else ws
+        ws.send_json(frame)
         while True:
-            reply = self.ws.receive_json()
+            reply = ws.receive_json()
             self.frames.append(reply)
             if "id" in reply:
                 assert reply["id"] == frame["id"]
@@ -172,7 +174,7 @@ async def route_owner(tmp_path, monkeypatch, request):
                     side_effect=AssertionError(f"unexpected create edge: {name}")
                 )
                 monkeypatch.setattr(target, name, calls[name])
-            yield RouteOwner(home, authority, remote, ws, calls)
+            yield RouteOwner(home, authority, remote, ws, calls, client)
     finally:
         await remote.close()
         close_stores_under(home)
@@ -694,3 +696,214 @@ async def test_locked_admission_rechecks_owner_after_key_read(
         assert route_owner.counts() == before
     finally:
         owner.retiring = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_world_readable_route_lock_key_refuses(route_owner, admission_profile):
+    admission_profile()
+    owner = route_owner
+    key = owner.home / "gateway" / "route-lock.key"
+    key.parent.mkdir(exist_ok=True)
+    key.parent.chmod(0o700)
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o644)
+    before = owner.counts()
+    reply = await owner.rpc(
+        "session.create", owner.params(request_id="mode", fallback="none")
+    )
+    assert reply["error"]["data"]["reason"] == "storage_unavailable"
+    assert owner.counts() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_commit_rechecks_staged_lock(route_owner, admission_profile):
+    from gateway.session_local import commit_local_session
+
+    admission_profile()
+    owner = route_owner
+    staged = await asyncio.to_thread(
+        stage_local_session, owner.authority, owner.remote.actor,
+        owner.params(request_id="staged", fallback="none"), client_local=True,
+    )
+    staged["policy"]["route_lock_json"] = _changed_lock(staged["policy"], seal="0" * 64)
+    before = owner.counts()
+    with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
+        commit_local_session(owner.authority.persistence, epoch=owner.authority.epoch, receipt=staged)
+    assert owner.counts() == before
+
+
+def _changed_lock(policy, **fields):
+    return json.dumps(dict(json.loads(policy["route_lock_json"]), **fields),
+                      sort_keys=True, separators=(",", ":"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize("case", [
+    "refresh", "model", "branch", "metadata", "version", "kind", "marker", "blob",
+    "route", "frozen-route", "tag", "seal", "donor-lock", "owner", "lineage", "duplicate-route", "missing-key",
+])
+async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, admission_profile, case, monkeypatch):
+    owner = route_owner
+    authority = owner.authority
+    db = authority.persistence
+    admission_profile()
+
+    async def create(request, **fields):
+        reply = await owner.rpc("session.create", owner.params(source="acp", request_id=request, **fields))
+        return reply["result"]["session_id"]
+
+    async def mutate(sid, op, **payload):
+        row = db.sessions.get(sid)
+        return await owner.rpc("session.mutate", dict(
+            session_id=sid, request_id=op + str(row.runtime_revision) + str(payload),
+            operation=op, payload=payload, expected_revision=row.runtime_revision,
+            expected_generation=row.runtime_generation,
+        ))
+
+    sid = await create("locked", fallback="none")
+    saved = db.bindings.receipt(sid)
+    policy = saved.policy
+    if case == "metadata":
+        assert (await mutate(sid, "edit_policy", policy="session"))["result"]["edit_approval_policy"] == "session"
+        assert db.bindings.receipt(sid).policy["route_lock_json"] == policy["route_lock_json"]
+        # A physical reset advances the head, not the sealed logical owner.
+        target = (await mutate(sid, "reset"))["result"]["target_session_id"]
+        advanced = db.bindings.receipt(sid)
+        assert advanced.lineage == (sid, target) and target != sid
+        assert advanced.policy["route_lock_json"] == policy["route_lock_json"]
+        assert "result" in await owner.rpc("session.resume", {"session_id": sid})
+        return
+    if case in {"model", "branch", "refresh"}:
+        plain = await create("plain")
+        unlocked = db.bindings.receipt(plain).policy
+        before = owner.counts()
+        if case in {"model", "branch"}:
+            from gateway import session_local_mcp, session_mutation_model
+            from persistence.authority.runtime import PreparedMutation, parse_mutation
+            from unittest.mock import AsyncMock
+
+            target, name = ((session_local_mcp, "prepare_branch_editor") if case == "branch"
+                            else (session_mutation_model, "prepare_model"))
+            prepare = AsyncMock(wraps=getattr(target, name))
+            monkeypatch.setattr(target, name, prepare)
+            # The native store also refuses, even with a matching snapshot and unchanged policy.
+            row = db.sessions.get(sid)
+            fields = dict(session_id=sid, principal_id=saved.principal_id, request_id="native",
+                          expected_revision=row.runtime_revision, expected_generation=row.runtime_generation,
+                          command=parse_mutation(case, {} if case == "branch" else {"model": policy["model"]}))
+            prepared = None
+            if case == "model":
+                snapshot = db.runtime.prepare_mutation(authority.epoch, **fields)
+                prepared = PreparedMutation(snapshot, {"policy": policy})
+            with pytest.raises(AuthorityRefusal, match="route_lock_unsupported"):
+                db.runtime.mutate(authority.epoch, **fields, prepared=prepared, owner=None)
+            assert db.sessions.get(sid) == row and db.bindings.receipt(sid) == saved
+            assert owner.counts() == before
+        if case == "model":
+            for model in ("vendor/other", "reset"):
+                reply = await mutate(sid, "model", model=model)
+                assert reply["error"]["data"]["reason"] == "route_lock_unsupported"
+            assert db.bindings.receipt(sid) == saved
+            prepare.assert_not_called()
+            # The unlocked switch takes the ordinary resolver's plugin-recovery rung.
+            owner.calls["recover_for_provider"].side_effect = None
+            reply = await mutate(plain, "model", model="vendor/other", provider="openrouter")
+            assert "result" in reply, reply.get("error")
+            assert reply["result"]["model"] == "vendor/other"
+            prepare.assert_awaited_once()
+        elif case == "branch":
+            reply = await mutate(sid, "branch")
+            assert reply["error"]["data"]["reason"] == "route_lock_unsupported"
+            assert owner.counts() == before
+            prepare.assert_not_called()
+            child = (await mutate(plain, "branch"))["result"]["branched_session_id"]
+            prepare.assert_awaited_once()
+            assert db.bindings.receipt(child).policy.get("route_lock_json") is None
+        else:
+            generation = db.sessions.get(plain).runtime_generation
+            changed = dict(unlocked, edit_approval_policy="session")
+            assert db.runtime.commit_refreshed_policy(authority.epoch, session_id=plain,
+                old=unlocked, new=changed, generation=generation) == generation + 1
+            assert db.bindings.receipt(plain).policy == changed
+            # Both sides of an add/drop are otherwise internally consistent.
+            for target, old, new in (
+                (sid, policy, dict(policy, route_lock_json=_changed_lock(policy, seal="0" * 64))),
+                (sid, policy, dict(policy, route_lock_json=None, request_json=unlocked["request_json"])),
+                (plain, changed, dict(changed, route_lock_json=policy["route_lock_json"], request_json=policy["request_json"])),
+                (sid, policy, dict(policy, model="vendor/other")),
+                (sid, policy, dict(policy, request_json=unlocked["request_json"])),
+                (sid, policy, dict(policy, config_json=json.dumps({"model": {"provider": "custom"}}))),
+            ):
+                gen = db.sessions.get(target).runtime_generation
+                with pytest.raises(AuthorityRefusal):
+                    db.runtime.commit_refreshed_policy(authority.epoch, session_id=target, old=old, new=new, generation=gen)
+                assert db.sessions.get(target).runtime_generation == gen
+                assert db.bindings.receipt(target).policy == old
+        return
+
+    await _check_cold_refusal(owner, saved, case)
+
+
+async def _check_cold_refusal(owner, saved, case):
+    # Only these recovery cases plant corruption. The donor is a separately minted owner-bound receipt.
+    authority = owner.authority
+    db = authority.persistence
+    sid, policy = saved.session_id, saved.policy
+    holder = raw_holder(db)
+    with holder._read_ctx() as conn:
+        original = conn.execute("SELECT value FROM state_meta WHERE key=?", (policy_key(sid),)).fetchone()[0]
+    receipt = json.loads(original)
+    damaged = receipt["policy"]
+    if case in {"tag", "seal", "donor-lock"}:
+        ticket = authority.runner.session_ticket_store.mint(
+            profile_id=authority.profile_id, subject="other-owner", purpose="interactive"
+        )
+        with owner.client.websocket_connect(
+            "ws://127.0.0.1/api/ws",
+            subprotocols=["hermes-gateway-v1", "hermes-gateway-ticket." + ticket],
+        ) as ws:
+            assert ws.receive_json()["params"]["payload"]["session_authority"] is True
+            reply = await owner.rpc("session.create", owner.params(
+                source="acp", request_id=saved.request_id, fallback="none"), ws=ws)
+            donor = db.bindings.receipt(reply["result"]["session_id"])
+            assert donor.principal_id != saved.principal_id
+        field = "credential_tag" if case == "tag" else "seal"
+        other = json.loads(donor.policy["route_lock_json"])
+        fields = other if case == "donor-lock" else {field: other[field]}
+        damaged["route_lock_json"] = _changed_lock(policy, **fields)
+    elif case in {"version", "kind"}:
+        fields = {"version": 2} if case == "version" else {"credential_kind": "other"}
+        damaged["route_lock_json"] = _changed_lock(policy, **fields)
+    elif case == "marker":
+        request = json.loads(damaged["request_json"])
+        del request["fallback"]
+        damaged["request_json"] = json.dumps(request)
+    elif case == "blob":
+        del damaged["route_lock_json"]
+    elif case == "route":
+        receipt["route"] += ":other"
+    elif case == "frozen-route":
+        config = json.loads(damaged["config_json"])
+        config["model"]["provider"] = "custom"
+        damaged["config_json"] = json.dumps(config)
+    elif case == "owner":
+        receipt["principal_id"] += "-other"
+    elif case == "lineage":
+        receipt["lineage"] = ["other", sid]
+    elif case == "missing-key":
+        (owner.home / "gateway" / "route-lock.key").unlink()
+    raw = json.dumps(receipt)
+    if case == "duplicate-route":
+        raw = '{"route":"other",' + raw[1:]  # last-wins would silently recover the valid original
+    holder._execute_write(lambda conn: conn.execute("UPDATE state_meta SET value=? WHERE key=?", (raw, policy_key(sid))))
+    authority.sessions.pop(sid)
+    from gateway.session_local_recovery import recover_local_sessions
+
+    recover_local_sessions(authority)
+    assert sid not in authority.sessions
+    reply = await owner.rpc("session.resume", {"session_id": sid})
+    assert reply["error"]["data"]["reason"] == "storage_unavailable"
+    assert sid not in authority.sessions

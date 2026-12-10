@@ -19,6 +19,39 @@ def _canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def unique_members(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate receipt member")
+    return fields
+
+
+def policy_lock(policy):
+    """Check both independent markers, including on reads before compression catch-up."""
+    try:
+        request = json.loads(policy["request_json"], object_pairs_hook=unique_members)
+        if isinstance(request, dict):
+            lock = checked_lock(policy.get("route_lock_json"), request, policy.get("model"))
+            if lock is not None:
+                from gateway.session_policy import FOLLOW_ADOPTED
+                from hermes_cli.runtime_provider import static_openrouter_model
+
+                config = json.loads(policy["config_json"], object_pairs_hook=unique_members)
+                if (not isinstance(config, dict) or config.get(FOLLOW_ADOPTED) is True
+                        or request.get("follow_profile_config") is True or policy.get("credential_ref") is not None
+                        or static_openrouter_model(config) != lock["model"]):
+                    raise ValueError("invalid locked route")
+            return lock
+    except (KeyError, TypeError, ValueError, RecursionError):
+        pass
+    raise AuthorityRefusal("storage_unavailable")
+
+
+def require_unlocked(policy):
+    if policy_lock(policy) is not None:
+        raise AuthorityRefusal("route_lock_unsupported")
+
+
 def _mac(key, purpose, owner, route, value):
     message = _canonical([1, purpose, owner, route, value]).encode("utf-8")
     return hmac.digest(key, message, "sha256").hex()
