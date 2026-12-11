@@ -258,10 +258,13 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
     legacy adoption's arm reads the old row by."""
     slot = getattr(receipt, 'create_slot', None)
     with slot.commit if slot else nullcontext():
-        _check_staged_lock(store, epoch, receipt)
         pending = getattr(receipt, 'pending_launch', None)
         if pending is None:
+            _check_staged_lock(store, epoch, receipt)
             return _reserve_local_session(store, epoch, receipt, owner, existing=bool(slot and slot.locked_winner))
+        if slot is None:
+            raise AuthorityRefusal('route_lock_unsupported', field='fallback')
+        _check_staged_lock(store, epoch, receipt)
         authority, key, private, owner_key = pending
         sid = receipt['session_id']
         from gateway.session_policy import bind_launch_key, restore_policy
@@ -512,19 +515,24 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     store = authority_persistence(authority)
     slot = create_slot(authority, sid) if getattr(authority, 'allow_route_lock_create', False) else None
+    locked_slot = None
+    if 'fallback' in params:
+        if slot is None:
+            raise AuthorityRefusal('route_lock_unsupported', field='fallback')
+        locked_slot = slot
     saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
     if saved is not None:
         original = restore_policy(saved.policy)
         if (saved.profile_id, saved.principal_id, saved.request_id) != (authority.profile_id, actor.subject, request_id):
             raise AuthorityRefusal('admission_conflict')
-        if (original.route_lock_json is not None) != ('fallback' in params):
+        if (original.route_lock_json is not None) != (locked_slot is not None):
             raise AuthorityRefusal('admission_conflict')
         comparison = _retry_request(saved.policy, params, trusted_policy)
         if comparison is not None:
             check_create_retry(*comparison, params)
             _check_retry_key(authority, original, client_key)
             return SessionRef(authority.profile_id, sid) if defer_restore else restore_local_session(authority, sid)
-    if 'fallback' in params:
+    if locked_slot is not None:
         policy = _locked_policy(authority, actor, sid, params, client_local=client_local, private_secrets=private_secrets)
     elif trusted_policy is not None:
         policy = trusted_policy
@@ -595,11 +603,10 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     from gateway.session_worker_construct import stage_session_prefill
     with slot.commit if slot else nullcontext():
         key = params.get('api_key')
-        locked = 'fallback' in params
         committed = slot is not None and slot.locked_winner
         # An actual competing lock (not the feature switch) postpones editor discovery.
-        defer = locked or committed or (slot is not None and bool(slot.locked) and PRIVATE_KEY in private_secrets)
-        if not locked and not committed:
+        defer = locked_slot is not None or committed or (slot is not None and bool(slot.locked) and PRIVATE_KEY in private_secrets)
+        if locked_slot is None and not committed:
             policy = bind_launch_key(authority, sid, policy, key, config_secrets=None if defer else private_secrets,
                                      owner_key=client_key is None, client_request=client_request)
         staged = stage_session_prefill(authority, policy, {
@@ -608,9 +615,9 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         staged.client_request = client_request
         staged.create_slot = slot
         staged.pending_launch = (authority, key, private_secrets, client_key is None) if defer else None
-        if locked:
+        if locked_slot is not None:
             staged.lock_origin = authority.epoch, source.to_dict()
-            slot.locked[id(staged)] = staged
+            locked_slot.locked[id(staged)] = staged
     return staged
 
 

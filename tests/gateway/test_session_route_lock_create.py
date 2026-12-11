@@ -741,6 +741,44 @@ async def test_commit_rechecks_staged_lock(route_owner, admission_profile):
     assert owner.counts() == before
 
 
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+def test_locked_stage_without_create_slot(route_owner, admission_profile, monkeypatch):
+    from gateway import session_local
+
+    admission_profile()
+    owner = route_owner
+    admit = session_local._admit_create_request
+
+    def admit_then_disable(*args):
+        request_id = admit(*args)
+        monkeypatch.setattr(owner.authority, "allow_route_lock_create", False)
+        return request_id
+
+    monkeypatch.setattr(session_local, "_admit_create_request", admit_then_disable)
+    with owner.no_create_work(), pytest.raises(AuthorityRefusal) as refused:
+        stage_local_session(owner.authority, owner.remote.actor,
+                            owner.params(request_id="slot", fallback="none"), client_local=True)
+    assert (refused.value.reason, refused.value.field) == ("route_lock_unsupported", "fallback")
+    assert owner.authority.persistence.sessions.count_sessions() == 0
+
+
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+def test_pending_commit_without_create_slot(route_owner, admission_profile):
+    from gateway.session_local import commit_local_session
+
+    admission_profile()
+    owner = route_owner
+    db = owner.authority.persistence
+    staged = stage_local_session(owner.authority, owner.remote.actor,
+                                 owner.params(request_id="slot", fallback="none"), client_local=True)
+    assert staged.pending_launch is not None
+    del staged.create_slot
+    with owner.no_create_work(), pytest.raises(AuthorityRefusal) as refused:
+        commit_local_session(db, epoch=owner.authority.epoch, receipt=staged)
+    assert (refused.value.reason, refused.value.field) == ("route_lock_unsupported", "fallback")
+    assert db.sessions.count_sessions() == 0
+
+
 def _changed_lock(policy, **fields):
     return json.dumps(dict(json.loads(policy["route_lock_json"]), **fields),
                       sort_keys=True, separators=(",", ":"))
