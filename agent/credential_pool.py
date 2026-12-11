@@ -2589,18 +2589,19 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
 def get_env_prefer_dotenv(key: str) -> str:
     """Resolve a credential env var, preferring ~/.hermes/.env over os.environ.
 
-    The user's config file is authoritative; stale env vars from parent
-    processes (Codex CLI, test scripts) must not override deliberate .env
-    changes. load_env() memoizes on mtime, so per-call reads cost a stat().
-    An unresolved ``op://`` reference or ``${VAR}`` template in .env yields to the already-resolved value
-    from the active secret scope (set by apply_onepassword_secrets() / dotenv expansion);
-    otherwise every provider auth attempt would receive a reference instead of a key.
+    An unresolved ``op://`` reference in .env yields to the active secret scope. Templates are
+    expanded from the current file with the loader's resolver.
     """
     env_file = load_env()
     raw = env_file.get(key, "").strip()
     scoped_value = (_get_secret(key, "") or "").strip()
-    if (raw.startswith("op://") or "${" in raw) and scoped_value:
+    if raw.startswith("op://") and scoped_value:
         return scoped_value
+    if "${" in raw:
+        # ponytail: re-parse the .env only for templated values.
+        from hermes_constants import get_hermes_home
+        from hermes_cli.env_loader import resolve_home_dotenv
+        return resolve_home_dotenv(get_hermes_home()).get(key, raw)
     return raw or scoped_value
 
 
