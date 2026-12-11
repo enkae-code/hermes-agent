@@ -1451,3 +1451,61 @@ async def test_contended_locked_retry_keeps_authority_responsive(route_owner, ad
         release.set()
         thread.join()
         await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_locked_create_refuses_same_name_provider(
+    route_owner, admission_profile, monkeypatch
+):
+    import providers
+    from providers.base import ProviderProfile
+
+    reads = admission_profile()
+    layer = providers._home_layer()
+    monkeypatch.setattr(layer, "registry", dict(layer.registry))
+    replacement = ProviderProfile(name="openrouter", auth_type="external_process")
+    target = providers._REGISTRATION_TARGET.set(layer)
+    try:
+        providers.register_provider(replacement)
+    finally:
+        providers._REGISTRATION_TARGET.reset(target)
+    assert providers.get_provider_profile("openrouter") is replacement
+    await _check_admission(route_owner, "route_lock_unsupported")
+    assert "OPENROUTER_API_KEY" not in [c.args[0] for c in reads.call_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize(
+    "raw",
+    ["op://test/item/key", None, "${OTHER_VAR}", _KEY],
+    ids=["secret-reference", "cache-only", "template", "literal"],
+)
+async def test_locked_create_requires_literal_key(
+    route_owner, admission_profile, monkeypatch, raw
+):
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+
+    reads = admission_profile(
+        env={"OPENROUTER_API_KEY": raw, "OPENAI_API_KEY": _KEY, "OTHER_VAR": _KEY}
+    )
+    monkeypatch.setitem(
+        env_loader._SECRET_SOURCE_VALUES_BY_HOME,
+        hermes_home_key(route_owner.home),
+        {"OPENROUTER_API_KEY": _KEY},
+    )
+    if raw == _KEY:
+        reply = await route_owner.rpc(
+            "session.create", route_owner.params(request_id="literal", fallback="none")
+        )
+        assert "result" in reply
+        assert route_owner.counts()["bindings"] == 1
+        return
+    await _check_admission(route_owner, "route_lock_unsupported")
+    names = [c.args[0] for c in reads.call_args_list]
+    assert "OPENAI_API_KEY" not in names
+    if raw:
+        # Reject references before the dotenv-first reader can substitute a scoped value.
+        assert "OPENROUTER_API_KEY" not in names

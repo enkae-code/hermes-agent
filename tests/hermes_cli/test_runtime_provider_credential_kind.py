@@ -134,11 +134,62 @@ def static_route(runtime_home, monkeypatch):
     model = {"provider": "openrouter", "default": "vendor/model"}
     monkeypatch.setenv("OPENROUTER_BASE_URL", rp.OPENROUTER_BASE_URL)
     monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-" + "Ab_9-xyZ" * 4)
+    (runtime_home / ".env").write_text("OPENROUTER_API_KEY=sk-or-" + "Ab_9-xyZ" * 4)
     with rp.frozen_runtime_config({"model": model}):
         yield lambda: rp.resolve_runtime_provider(
             requested="openrouter", target_model=model["default"], static_admission=True
         )
+
+
+@pytest.mark.parametrize("name", ["openrouter", "unrelated", "changed-during-scan"])
+def test_static_refreshes_cold_home(static_route, runtime_home, monkeypatch, name):
+    import os
+
+    import providers
+    from tests.providers.test_installed_plugin_discovery import _write_plugin
+
+    _, home, key = providers._bound_home_layer()
+    assert home == runtime_home
+    monkeypatch.delitem(providers._HOME_LAYERS, key)
+    plugin = home / "plugins" / "model-providers" / "fixture"
+    _write_plugin(plugin, name=name, manifest=None)
+    if name == "changed-during-scan":
+        with (plugin / "__init__.py").open("a") as module:
+            module.write(f"\nimport os\nos.utime({str(plugin.parent)!r}, (200, 200))\n")
+    # Settle the stamps outside the filesystem tick without sleeping.
+    for directory in (plugin.parent, home / "plugins"):
+        os.utime(directory, (100, 100))
+    if name == "unrelated":
+        assert static_route()["credential_kind"] == "api_key"
+    else:
+        with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+            static_route()
+        assert name in providers._bound_home_layer()[0].registry
+
+
+def test_static_requires_current_bundle(static_route, monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    assert static_route()["credential_kind"] == "api_key"
+    monkeypatch.setitem(
+        providers._REGISTRY, "openrouter", ProviderProfile(name="openrouter")
+    )
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+
+
+def test_static_mirror_before_key_lookup(static_route, monkeypatch):
+    from unittest.mock import Mock
+
+    from hermes_cli import config
+
+    reads = Mock(wraps=config.get_env_value_prefer_dotenv)
+    monkeypatch.setattr(config, "get_env_value_prefer_dotenv", reads)
+    monkeypatch.setenv("OPENROUTER_BASE_URL", "https://mirror.invalid/v1")
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+    reads.assert_not_called()
 
 
 def test_static_registered_alias(static_route, monkeypatch):
@@ -152,7 +203,6 @@ def test_static_registered_alias(static_route, monkeypatch):
     monkeypatch.setattr(
         providers, "_discover_providers", lambda: pytest.fail("discovery")
     )
-    monkeypatch.setattr(providers, "_home_layer", lambda: pytest.fail("home discovery"))
     assert static_route()["credential_kind"] == "api_key"
     target = providers._REGISTRATION_TARGET.set(layer)
     try:
@@ -173,9 +223,9 @@ def test_static_registered_alias(static_route, monkeypatch):
     ["${MISSING}", "", "a" * 31, "a" * 32 + "!"],
     ids=["template", "bare", "short", "invalid-character"],
 )
-def test_static_key_shape_only(static_route, monkeypatch, suffix):
+def test_static_key_shape_only(static_route, runtime_home, suffix):
     key = "sk-or-" + suffix
-    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    (runtime_home / ".env").write_text(f"OPENROUTER_API_KEY={key}")
     assert rp.resolve_runtime_provider(requested="openrouter")["api_key"] == key
     with pytest.raises(ValueError, match="^route_lock_unsupported$"):
         static_route()
@@ -198,7 +248,32 @@ def test_azure_api_key_mode(runtime_home, monkeypatch, explicit):
         rp.resolve_runtime_provider(requested="azure-foundry", static_admission=True)
 
 
-def test_pool_provenance_survives_alias_and_env_seeding(runtime_home, monkeypatch):
+def test_direct_alias_preserves_pool_winner(runtime_home, monkeypatch):
+    from hermes_cli.auth import write_credential_pool
+
+    url = "https://alias.invalid/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-env")
+    write_credential_pool(
+        "fixture",
+        [
+            {
+                "id": "row",
+                "source": "manual",
+                "auth_type": "api_key",
+                "access_token": "fixture-pool",
+            }
+        ],
+    )
+    config = {"providers": {"fixture": {"base_url": url}}}
+    with rp.frozen_runtime_config(config):
+        result = rp.resolve_runtime_provider(requested="openai")
+    assert result["source"] == "direct-alias" and result["base_url"] == url
+    assert result["credential_kind"] == "pool"
+    assert result["api_key"] == "fixture-pool"
+
+
+def test_pool_provenance_survives_env_seeding(runtime_home, monkeypatch):
     from agent.credential_pool import load_pool
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-" + "z" * 32)
@@ -616,6 +691,27 @@ def test_local_key_origin(runtime_home, monkeypatch, provider, placeholder):
         assert result["credential_kind"] == kind
         if url:
             assert result["provider"] == provider and result["base_url"] == url
+
+    if provider == "llamacpp":
+        return
+    if provider == "actual":
+        # Only the explicit URL is local, so the auth lookup cannot supply the placeholder.
+        monkeypatch.setenv("ACTUAL_BASE_URL", "https://remote.invalid/v1")
+    local = rp.resolve_runtime_provider(
+        requested=provider, explicit_base_url="http://localhost:8765/v1"
+    )
+    assert local["api_key"] == placeholder and local["credential_kind"] == "no_auth"
+    if provider == "lmstudio":
+        url = "https://owner.invalid/v1"
+        config = {
+            "model": {"provider": provider, "base_url": url},
+            "providers": {"fixture": {"base_url": url, "api_key": "fixture-owner"}},
+        }
+        with rp.frozen_runtime_config(config):
+            owned = rp.resolve_runtime_provider(requested=provider)
+        assert owned["source"] == "config:providers"
+        assert owned["api_key"] == "fixture-owner"
+        assert owned["credential_kind"] == "unknown"
 
 
 def test_minimax_oauth_rung_keeps_oauth_provenance(runtime_home, monkeypatch):

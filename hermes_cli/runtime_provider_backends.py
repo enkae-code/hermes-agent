@@ -112,9 +112,21 @@ def _resolve_azure_foundry_runtime(*, requested_provider: str, model_cfg: dict[s
 # ── OpenRouter / bare custom fallback ──────────────────────────────────────────────────────
 
 
-def _openrouter_candidates(rp, explicit_key, base_url, *, api_key_intent, declared, is_openrouter_url):
+def _openrouter_candidates(rp, explicit_key, base_url, *, api_key_intent, declared, is_openrouter_url, static_admission):
     """Yield in priority order: never read the legacy account to prove a winning primary."""
-    from hermes_cli.config import get_env_value_prefer_dotenv
+    from hermes_cli.config import get_env_value_prefer_dotenv, load_env
+
+    def env_key(name):
+        if not static_admission:
+            return get_env_value_prefer_dotenv(name)
+        # The ordinary reader can replace a reference or a missing value with a cached secret.
+        raw = load_env().get(name) or ''
+        if raw.lstrip().startswith('op://') or '${' in raw:
+            raise ValueError('route_lock_unsupported')
+        key = get_env_value_prefer_dotenv(name)
+        if (key or '') != raw:
+            raise ValueError('route_lock_unsupported')
+        return key
 
     def candidate(key):
         kind = 'api_key' if api_key_intent and type(key) is str and rp.looks_like_openrouter_key(key.strip()) else 'unknown'
@@ -123,8 +135,8 @@ def _openrouter_candidates(rp, explicit_key, base_url, *, api_key_intent, declar
     yield candidate(explicit_key)
     if declared:
         return
-    yield candidate(get_env_value_prefer_dotenv('OPENROUTER_API_KEY'))
-    key = get_env_value_prefer_dotenv('OPENAI_API_KEY') or ''
+    yield candidate(env_key('OPENROUTER_API_KEY'))
+    key = env_key('OPENAI_API_KEY') or ''
     bound_url = get_secret_str('OPENAI_BASE_URL', '').strip()
     if base_url_hostname(bound_url):
         origin = base_url_origin(bound_url)
@@ -202,6 +214,7 @@ def _resolve_openrouter_runtime(
         # key never reaches a third party.
         candidates = _openrouter_candidates(
             rp, explicit_api_key, base_url, declared=declared, is_openrouter_url=is_openrouter_url,
+            static_admission=static_admission,
             api_key_intent=requested_norm == "openrouter" and base_url == OPENROUTER_BASE_URL.rstrip("/"),
         )
     else:

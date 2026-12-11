@@ -1323,18 +1323,29 @@ def static_openrouter_model(config: dict) -> str:
     return model
 
 
+def _static_bundled_provider(requested: str) -> bool:
+    from hermes_constants import get_hermes_home
+    from providers import _BUNDLED, _REGISTRY, _home_layer, _plugin_dir_stamps
+
+    # Bypass the lookup TTL, then refuse if a plugin directory changed during the scan.
+    layer = _home_layer(force_stamp_check=True)
+    if layer.stamps != _plugin_dir_stamps(get_hermes_home()):
+        return False
+    profiles = {**_REGISTRY, **layer.registry}
+    bundled = _BUNDLED.get(requested)
+    return (bundled is not None and profiles.get(requested) is bundled
+            and not any(requested in p.aliases and p.name != requested for p in profiles.values()))
+
+
 def _resolve_static_openrouter(requested, target_model, explicit_api_key, explicit_base_url):
     from hermes_cli.runtime_provider_custom import builtin_named_entries
-    from providers import _REGISTRY, _bound_home_layer
 
     config = _FROZEN_RUNTIME_CONFIG.get()
     if (config is None or requested != 'openrouter' or target_model != static_openrouter_model(config)
             or explicit_api_key is not None or explicit_base_url is not None):
         raise ValueError('route_lock_unsupported')
     _raise_if_provider_disabled(requested)
-    # The ordinary alias lookup discovers plugins. Inspect only registrations already in this home or process.
-    profiles = {**_REGISTRY, **_bound_home_layer()[0].registry}.values()
-    if (any(requested in p.aliases and p.name != requested for p in profiles)
+    if (not _static_bundled_provider(requested)
             or any(not isinstance(entry, dict) or entry.keys() - {'enabled'}
                    for entry in builtin_named_entries(requested, config.get('providers', {})).values())
             or _openrouter_should_use_pool(requested, config['model'], None, None)):
