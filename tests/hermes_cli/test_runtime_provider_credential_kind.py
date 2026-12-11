@@ -53,6 +53,24 @@ def write_config(home, model, *, rows=()):
         )
 
 
+def test_openrouter_uses_the_active_profiles_dotenv(runtime_home, tmp_path, monkeypatch):
+    from gateway.session_local import profile_env_scope
+
+    peer = tmp_path / "peer"
+    peer.mkdir()
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-stale")
+    monkeypatch.setenv("OPENROUTER_BASE_URL", rp.OPENROUTER_BASE_URL)
+    for home, marker in ((runtime_home, "fixture-primary"), (peer, "fixture-peer")):
+        write_config(home, {"provider": "openrouter", "default": "vendor/model"})
+        (home / ".env").write_text(
+            f"OPENROUTER_API_KEY={marker}\nOPENROUTER_BASE_URL={rp.OPENROUTER_BASE_URL}\n"
+        )
+
+    with profile_env_scope(peer):
+        assert rp.resolve_runtime_provider(requested="openrouter")["api_key"] == "fixture-peer"
+    assert rp.resolve_runtime_provider(requested="openrouter")["api_key"] == "fixture-primary"
+
+
 def test_openrouter_provenance_tracks_the_winning_candidate(runtime_home, monkeypatch):
     monkeypatch.setenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-" + "x" * 32)

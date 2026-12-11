@@ -202,7 +202,7 @@ def _resolve_openrouter_runtime(
         # key never reaches a third party.
         candidates = _openrouter_candidates(
             rp, explicit_api_key, base_url, declared=declared, is_openrouter_url=is_openrouter_url,
-            api_key_intent=requested_norm == "openrouter" and base_url == OPENROUTER_BASE_URL.rstrip("/") and not declared,
+            api_key_intent=requested_norm == "openrouter" and base_url == OPENROUTER_BASE_URL.rstrip("/"),
         )
     else:
         # ``model.api_key`` and ``model.key_env`` back a trusted config base_url only; the key_env
