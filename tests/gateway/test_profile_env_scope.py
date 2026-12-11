@@ -221,6 +221,45 @@ def test_launch_scope_template_reads_keep_the_scope_lookup(tmp_path, monkeypatch
         set_multiplex_active(False)
 
 
+def test_launch_scope_and_readers_expand_against_the_activation_env(
+    tmp_path, monkeypatch
+):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from agent.secret_scope import get_secret, set_multiplex_active
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from tui_gateway.launch_profile_policy import (
+        activate_multi_profile_hosting,
+        launch_profile_runtime_scope,
+    )
+
+    primary = _templated_home(tmp_path, "primary", "OPENROUTER_API_KEY=${AMBIENT_REF}")
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("AMBIENT_REF", "fixture-activation")
+    activate_multi_profile_hosting()
+    try:
+        monkeypatch.setenv("AMBIENT_REF", "fixture-scope-entry")
+        with launch_profile_runtime_scope(primary):
+            assert get_secret("OPENROUTER_API_KEY") == "fixture-activation"
+            assert (
+                get_env_value_prefer_dotenv("OPENROUTER_API_KEY")
+                == "fixture-activation"
+            )
+            assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-activation"
+    finally:
+        set_multiplex_active(False)
+
+
+def test_a_key_gone_from_the_file_never_reads_as_its_old_template(
+    tmp_path, monkeypatch
+):
+    from hermes_cli.env_loader import expand_home_template
+
+    primary = _templated_home(tmp_path, "primary", "OTHER=fixture-other")
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("REF", "fixture-ref")
+    assert expand_home_template("OPENROUTER_API_KEY", "${REF}") == ""
+
+
 def test_pool_reader_strips_an_expanded_template(tmp_path, monkeypatch):
     from agent.credential_pool import get_env_prefer_dotenv
 

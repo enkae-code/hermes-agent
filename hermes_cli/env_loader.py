@@ -613,14 +613,14 @@ def expand_home_template(key: str, raw: str) -> str:
     """*raw*, a ``${VAR}`` template from the current home's own ``.env`` (the managed layer is not consulted, as
     for a literal), expanded as the home's secret scope expands it: under multiplexing the launch home resolves
     against the frozen launch env, as ``launch_secret_scope``'s rebuilds do, not a later write to the live env."""
-    from agent.secret_scope import _is_process_home, is_multiplex_active, resolve_profile_dotenv
+    from agent.secret_scope import _is_process_home, resolve_profile_dotenv
     from hermes_constants import get_hermes_home
 
     home, policy = get_hermes_home(), _launch_policy()
     own = _is_process_home(home)
-    templates = policy.launch_template_env() if own and is_multiplex_active() and policy is not None else None
-    # ponytail: re-parses the .env per call; callers pass only templated values.
-    return resolve_profile_dotenv(home, process_home=own, template_env=templates, include_managed=False).get(key, raw)
+    templates = policy.launch_template_lookup() if own and policy is not None else None
+    # ponytail: a second .env read (callers pass only templated values); a key gone by then reads ''.
+    return resolve_profile_dotenv(home, process_home=own, template_env=templates, include_managed=False).get(key, "")
 
 
 def _release_bridge_claim(name: str) -> None:

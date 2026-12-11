@@ -76,6 +76,13 @@ def launch_template_env() -> dict[str, str]:
     return loader.dotenv_lookup_from(snapshot, record) if loader is not None else snapshot
 
 
+def launch_template_lookup() -> Optional[dict[str, str]]:
+    """What the launch home's ``${VAR}``s resolve against: ``launch_template_env`` under multiplexing, else None
+    (the live env). ``launch_secret_scope`` and the dotenv-first readers both take it here, so they agree."""
+    from agent.secret_scope import is_multiplex_active
+    return launch_template_env() if is_multiplex_active() else None
+
+
 def _source_writes_held_by(snapshot: dict[str, str]) -> dict[tuple[str, str], tuple[str, str, Optional[str]]]:
     """The secret-source writes still in ``os.environ`` at capture, which the snapshot now holds too.
     Before activation ``os.environ`` IS the launch env, so a write's ``os.environ`` prior is the
@@ -246,12 +253,11 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     two values it sees. Env-only keys (systemd ``Environment=``, ``op run``, Compose) are unaffected:
     nothing in the files shadows them.
 
-    *template_env* is what the ``.env``'s ``${VAR}``s resolve against in place of the live env: the launch env
-    multiplexing froze (``launch_template_env``) for a caller that builds the mapping again later in a body (the
-    plugin host's launcher), which must not follow a write to the live env since the body bound, and passes
-    the same mapping to its child's env. *process_home* is ``build_profile_secret_scope``'s, for a caller that decided
-    *launch_home* is the launch profile's by another rule (the plugin host's launcher, by the key the
-    process remembered for its own path, where a renamed link no longer leads).
+    *template_env* is what the ``.env``'s ``${VAR}``s resolve against; None takes ``launch_template_lookup``
+    (the launch env multiplexing froze, else the live env), the lookup the dotenv-first readers use, so a
+    write to the live env after activation reaches neither. *process_home* is ``build_profile_secret_scope``'s,
+    for a caller that decided *launch_home* is the launch profile's by another rule (the plugin host's
+    launcher, by the key the process remembered for its own path, where a renamed link no longer leads).
     """
     from agent.secret_scope import _is_global_env, build_profile_secret_scope
     from gateway.bridged_env import follow_bridged_env
@@ -259,6 +265,8 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
     # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
     follow_bridged_env(scope)
+    if template_env is None:
+        template_env = launch_template_lookup()
     scope.update(build_profile_secret_scope(Path(launch_home), process_home=process_home, template_env=template_env))
     return scope
 
