@@ -1402,6 +1402,148 @@ async def test_locked_resume_after_profile_edit_skips_refresh(route_owner, admis
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("locked", [False, True])
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_resume_of_a_copied_chat_id_is_refused(route_owner, admission_profile, locked):
+    """A row naming a local session's chat_id outside its lineage resumes nothing, before any seal check."""
+    from persistence import SessionId
+    from persistence.conversation.sessions import NewSession
+
+    owner = route_owner
+    admission_profile()
+    lock = {"fallback": "none"} if locked else {}
+    sid = (await owner.rpc("session.create", owner.params(request_id="copied-owner", **lock)))["result"]["session_id"]
+    db = owner.authority.persistence
+    db.sessions.create(NewSession(session_id=SessionId("copied"), source="cli", chat_id=sid, user_id="owner"))
+    reply = await owner.rpc("session.resume", {"session_id": "copied"})
+    assert reply["error"]["data"]["reason"] == "storage_unavailable"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["resume", "attach"])
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_contended_seal_check_does_not_block_owner_loop(route_owner, admission_profile, monkeypatch, operation):
+    import fcntl
+    import os
+    import threading
+    import time
+
+    owner = route_owner
+    admission_profile()
+    sid = (await owner.rpc("session.create", owner.params(request_id=f"seal-{operation}", fallback="none")))["result"]["session_id"]
+    held, release = threading.Event(), threading.Event()
+    attempted = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    real_flock = fcntl.flock
+
+    def hold_key_lock():
+        fd = os.open(owner.home / 'gateway', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            real_flock(fd, fcntl.LOCK_EX)
+            held.set()
+            release.wait(4)
+        finally:
+            os.close(fd)
+
+    lock_thread = threading.Thread(target=hold_key_lock)
+    lock_thread.start()
+    assert await asyncio.to_thread(held.wait, 2)
+
+    def pause_verification(fd, flags):
+        if flags & fcntl.LOCK_NB:
+            loop.call_soon_threadsafe(attempted.set)
+            assert release.wait(4)
+        return real_flock(fd, flags)
+
+    monkeypatch.setattr(fcntl, 'flock', pause_verification)
+    connection = AuthorityConnection(owner.authority, object(), dict(user_id='owner', provider='local',
+        profile_id=str(owner.home), instance_id=owner.authority.instance_id, native_bootstrap=True,
+        capabilities=['session:create', 'session:read', 'session:control']))
+    if operation == 'resume':
+        pending = asyncio.create_task(connection.dispatch(
+            dict(id=21, method='session.resume', params={'session_id': sid})))
+    else:
+        from gateway.session_contract import SessionRef
+        pending = asyncio.create_task(owner.authority.attach(
+            connection.actor, SessionRef(str(owner.home), sid)))
+    try:
+        started = time.monotonic()
+        await asyncio.wait_for(attempted.wait(), 2)
+        ping = await asyncio.wait_for(connection.dispatch(dict(id=22, method='ping', params={})), 1)
+        assert time.monotonic() - started < 1
+        assert ping.get('result', {}).get('pong') is True and not pending.done()
+    finally:
+        release.set()
+        lock_thread.join()
+        await connection.close()
+    if operation == 'resume':
+        assert 'result' in await pending
+    else:
+        assert await pending is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [False, True], indirect=True)
+async def test_unlocked_create_reservation_does_not_block_owner_loop(route_owner, monkeypatch):
+    import threading
+    import time
+
+    owner = route_owner
+    entered, release, second_stage = threading.Event(), threading.Event(), threading.Event()
+    from gateway import session_local
+    original_stage = session_local.stage_local_session
+    stage_count = 0
+
+    def observe_stage(*args, **kwargs):
+        nonlocal stage_count
+        stage_count += 1
+        if stage_count == 2:
+            second_stage.set()
+        return original_stage(*args, **kwargs)
+
+    monkeypatch.setattr(session_local, 'stage_local_session', observe_stage)
+    bindings = owner.authority.persistence.bindings
+    reserve = bindings.reserve
+    called = threading.Lock()
+    first = True
+
+    def paused_reserve(*args, **kwargs):
+        nonlocal first
+        with called:
+            pause = first
+            first = False
+        if pause:
+            entered.set()
+            assert release.wait(4)
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(bindings, 'reserve', paused_reserve)
+    params = owner.params(request_id='paused-reservation')
+    create1 = asyncio.create_task(owner.remote.dispatch(
+        dict(id=1, method='session.create', params=params)))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        create2 = asyncio.create_task(owner.remote.dispatch(
+            dict(id=2, method='session.create', params=params)))
+        release_timer = threading.Timer(2, release.set)
+        release_timer.start()
+        started = time.monotonic()
+        await asyncio.sleep(0)  # give the second dispatch one owner-loop turn
+        assert second_stage.wait(1)
+        ping = await asyncio.wait_for(owner.remote.dispatch(dict(id=3, method='ping', params={})), 1)
+        assert time.monotonic() - started < 1
+        assert ping.get('result', {}).get('pong') is True
+    finally:
+        release.set()
+        if 'release_timer' in locals():
+            release_timer.cancel()
+    assert 'result' in await create1
+    assert 'result' in await create2
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_contended_locked_retry_keeps_authority_responsive(route_owner, admission_profile, monkeypatch):
     import fcntl
@@ -1439,14 +1581,14 @@ async def test_contended_locked_retry_keeps_authority_responsive(route_owner, ad
     try:
         assert await asyncio.to_thread(held.wait, 2)
         monkeypatch.setattr(fcntl, 'flock', observe)
-        start = time.monotonic()
         retry = asyncio.create_task(connection.dispatch(dict(id=1, method='session.create', params=params)))
         await asyncio.wait_for(attempted.wait(), 2)
-        ping = await connection.dispatch(dict(id=2, method='ping', params={}))
+        ping = await asyncio.wait_for(connection.dispatch(dict(id=2, method='ping', params={})), 1)
         assert 'result' in ping and not retry.done()
+        timeout_start = time.monotonic()
         reply = await retry
         assert reply['error']['data']['reason'] == 'storage_unavailable'
-        assert time.monotonic() - start < 2
+        assert time.monotonic() - timeout_start >= 0.20
     finally:
         release.set()
         thread.join()

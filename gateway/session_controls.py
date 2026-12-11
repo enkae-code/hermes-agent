@@ -618,10 +618,12 @@ class AuthorityConnection:
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
+            # With the switch on, every create stages off the loop: slot.commit may be held by another create.
+            off_loop = self.authority.allow_route_lock_create
             stage = partial(stage_local_session, self.authority, self.actor, params, skills_prompt=skills_prompt,
                             client_local=self.native_owner, desktop_local=getattr(self.transport, 'desktop_local', False),
-                            defer_restore=locked)
-            if locked:
+                            defer_restore=off_loop)
+            if off_loop:
                 epoch = self.authority.epoch
                 try:
                     ref = await asyncio.to_thread(stage)  # inherits dispatch's owner scope
@@ -641,6 +643,8 @@ class AuthorityConnection:
                 retry = locked and not reserved.created
             else:
                 retry = locked
+                if off_loop and not locked:  # an exact retry publishes on the loop, as an unstaged create does
+                    ref = restore_local_session(self.authority, ref.session_id)
             if locked:
                 from gateway.session_local_recovery import prepare_local_session, publish_local_session
                 sid = ref.session_id
@@ -785,7 +789,7 @@ class AuthorityConnection:
                 resolved_id = authority_persistence(self.authority).sessions.resolve_id(ref.session_id)
                 if resolved_id is not None:
                     ref = SessionRef(ref.profile_id, resolved_id)
-            from gateway.session_local_migration import adopts_client_history, resolve_local_target
+            from gateway.session_local_migration import adopts_client_history, resolve_local_target, resolve_local_target_async
             from gateway.session_policy_refresh import refresh_settled
             from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
             # Another viewer's refresh mid-cleanup has committed a policy it has not published yet.
@@ -797,7 +801,12 @@ class AuthorityConnection:
             # after list_sessions projects the tip (#139306).
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
                         or adopts_client_history(self.authority, self.actor, row)):
-                ref = resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
+                tip = store.lineage.tip(ref.session_id)
+                if getattr(self.authority, 'allow_route_lock_create', False):
+                    # A locked receipt's seal check can wait on the key-file lock: verified off the loop.
+                    ref = await resolve_local_target_async(self.authority, self.actor, tip)
+                else:
+                    ref = resolve_local_target(self.authority, self.actor, tip)
             elif row:
                 # A messaging compression continuation attaches to its lineage root, the session
                 # its lane's turns stream to; the reply names that root.

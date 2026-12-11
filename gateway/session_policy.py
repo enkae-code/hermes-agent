@@ -432,6 +432,13 @@ def present_sections(config):
     return config
 
 
+def validate_create_request_types(params):
+    """Reject typed fields before an exact-retry shortcut can compare Python values."""
+    bad_bypass = next((name for name in BYPASS_FIELDS if name in params and type(params[name]) is not bool), None)
+    if bad_bypass:
+        _refuse(bad_bypass, 'must be a boolean')
+
+
 def frozen_create_request(params):
     """Only client intent; neither profile defaults nor private launch material belongs in this identity."""
     from gateway.session_local_editor import validate_editor
@@ -460,9 +467,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     if unknown or not isinstance(source, str) or source not in SURFACES:
         _refuse(f'params.{unknown[0]}' if unknown else 'source',
                 'unknown create field' if unknown else f'not a surface: {source!r}')
-    bad_bypass = next((name for name in BYPASS_FIELDS if name in params and type(params[name]) is not bool), None)
-    if bad_bypass:
-        _refuse(bad_bypass, 'must be a boolean')
+    validate_create_request_types(params)
     safe_mode = params.get('safe_mode', False)
     ignore_user_config = safe_mode or params.get('ignore_user_config', False)
     model = params.get('model')

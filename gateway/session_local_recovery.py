@@ -390,7 +390,21 @@ def _fit_archive(live_rows, display):
 
 async def prepare_history(authority, ref):
     """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip."""
-    target = transcript_target(authority, ref)
+    live = authority.sessions[ref.session_id]
+    if (live.source is not None and live.source.platform == Platform.LOCAL
+            and getattr(authority, 'allow_route_lock_create', False)):
+        from functools import partial
+        from gateway.session_runtime_workers import tracked_write
+        epoch = authority.epoch
+        # transcript_target's restore, its seal check off the loop (a compression catch-up can write).
+        prepared = await tracked_write(authority, partial(prepare_local_session, authority, ref.session_id))
+        authority._require_admission_open()
+        if authority.epoch != epoch or authority.sessions.get(ref.session_id) is not live:
+            raise AuthorityRefusal('stale_epoch')
+        publish_local_session(authority, ref.session_id, prepared)
+        target = stored_transcript_target(authority, ref, live)
+    else:
+        target = transcript_target(authority, ref)
     return target, await asyncio.to_thread(display_rows, authority_persistence(authority), target)
 
 

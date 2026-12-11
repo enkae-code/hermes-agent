@@ -428,15 +428,20 @@ def _alias_request(params):
 def _retry_request(saved, params, trusted_policy):
     """Undo only owner-stamped alias expansion. Old aliases lacking provenance and internal
     forwarding policies keep their original policy-builder comparison."""
-    from gateway.session_policy import CREATE_FIELDS, frozen_create_request
+    from gateway.session_policy import CREATE_FIELDS, frozen_create_request, validate_create_request_types
     if trusted_policy is not None:
         return saved, trusted_policy.request_json
     if params.get('source') == 'a2a':
         return None
     if set(params) - CREATE_FIELDS:
         raise AuthorityRefusal('invalid_params')
+    validate_create_request_types(params)  # Python equality would match `false` to a retried `0`
     request = json.loads(saved['request_json'])
     if 'model_requested' in request and 'route_derived' in request:
+        if 'provider' in params and not str(params['provider'] or '').strip():
+            # Launch reads a null or blank provider as no override, so the receipt holds the route's
+            # provider without naming it derived: compare the resolved request, as before the fast path.
+            return None
         params = _alias_request(params)
         request['model'] = request.pop('model_requested')
         for name in request.pop('route_derived'):

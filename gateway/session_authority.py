@@ -254,12 +254,7 @@ class SessionAuthority:
         """Every handler calls this first, so a later ``self.sessions[ref.session_id]`` is
         safe: a deleted/evicted live entry surfaces here as ``not_found``, not as a KeyError
         deeper in the handler."""
-        from gateway.session_authorities import require_serving
-        require_serving(self)
-        if actor.profile_id != self.profile_id or ref.profile_id != self.profile_id:
-            raise AuthorityRefusal('profile_mismatch')
-        if capability not in actor.capabilities:
-            raise AuthorityRefusal('permission_denied')
+        self.admit_actor(actor, ref, capability)
         if ref.session_id not in self.sessions:
             store = authority_persistence(self)
             row = store.sessions.get(ref.session_id)
@@ -287,6 +282,15 @@ class SessionAuthority:
             raise AuthorityRefusal('permission_denied')
         from gateway.session_retirement import touch_restored
         touch_restored(self, ref.session_id)  # a rename or a read brought a retired one back
+
+    def admit_actor(self, actor, ref, capability):
+        """``authorize``'s checks before it restores anything: serving, profile and capability."""
+        from gateway.session_authorities import require_serving
+        require_serving(self)
+        if actor.profile_id != self.profile_id or ref.profile_id != self.profile_id:
+            raise AuthorityRefusal('profile_mismatch')
+        if capability not in actor.capabilities:
+            raise AuthorityRefusal('permission_denied')
 
     def _require_admission_open(self, *, queue_only=False):
         """``queue_only``: the caller only COMMITS a queued row (never claims or runs it). A restart's

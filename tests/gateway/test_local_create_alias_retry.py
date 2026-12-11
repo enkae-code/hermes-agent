@@ -155,6 +155,27 @@ def restore_policy_url(saved):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('model', ['alias-key', 'same-name'])
+@pytest.mark.parametrize('provider', [None, '  '])
+async def test_alias_retry_preserves_empty_provider_intent(owner, provider, model):
+    """Launch reads a null or blank provider as no override; its exact retry is the same request."""
+    home, authority, connection = owner
+    params = _params(home, model=model, provider=provider)
+    ref = _create(authority, connection, params)
+    assert _create(authority, connection, params) == ref
+    assert _refusal(_create, authority, connection, dict(params, provider='other')) in {
+        'invalid_params', 'admission_conflict'}
+
+
+@pytest.mark.asyncio
+async def test_alias_retry_validates_request_types_before_matching(owner):
+    home, authority, connection = owner
+    params = _params(home, model='plain-model', safe_mode=False)
+    _create(authority, connection, params)
+    assert _refusal(_create, authority, connection, dict(params, safe_mode=0)) == 'invalid_params'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('order', ['sequential', 'overlap'])
 @pytest.mark.parametrize('first, second', [('alias-key', 'twin-key'), ('same-name', 'm'),
                                            ('alias-key', 'model-alias'), ('same-name', 'other-model')])
