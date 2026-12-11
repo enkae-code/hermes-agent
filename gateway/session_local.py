@@ -493,6 +493,14 @@ def _admit_create_request(authority, actor, params, client_local, trusted_policy
     return request_id
 
 
+def _create_slot(authority, sid, params):
+    from gateway.session_route_lock import create_slot
+    slot = create_slot(authority, sid) if getattr(authority, 'allow_route_lock_create', False) else None
+    if 'fallback' in params and slot is None:
+        raise AuthorityRefusal('route_lock_unsupported', field='fallback')
+    return slot
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                         client_local=False, desktop_local=False, defer_restore=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
@@ -504,7 +512,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     request_id = _admit_create_request(authority, actor, params, client_local, trusted_policy, trusted_secrets, skills_prompt)
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
     from gateway.session_policy import bind_launch_key, restore_policy
-    from gateway.session_route_lock import check_create_retry, create_slot
+    from gateway.session_route_lock import check_create_retry
     from gateway.session_contract import SessionRef
     from gateway.session_local_recovery import restore_local_session
     from persistence.authority.bindings import local_session_id
@@ -514,12 +522,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     client_key = params.get('api_key')  # the client's own; an alias's key is the owner's expansion
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     store = authority_persistence(authority)
-    slot = create_slot(authority, sid) if getattr(authority, 'allow_route_lock_create', False) else None
-    locked_slot = None
-    if 'fallback' in params:
-        if slot is None:
-            raise AuthorityRefusal('route_lock_unsupported', field='fallback')
-        locked_slot = slot
+    slot = _create_slot(authority, sid, params)
+    locked_slot = slot if 'fallback' in params else None
     saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
     if saved is not None:
         original = restore_policy(saved.policy)
