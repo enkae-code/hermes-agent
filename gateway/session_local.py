@@ -203,7 +203,9 @@ def load_profile_config(home=None):
 
 @contextmanager
 def profile_env_scope(home=None):
-    """Bind the profile's home and current secrets together so dotenv readers see the same owner."""
+    """Bind the profile's home and current secrets together so dotenv readers see the same owner.
+
+    The body runs inside a bound local scope; legacy home/secret setters inside it rebind or refuse."""
     from pathlib import Path
     from agent.runtime_scope import bind_state, scope_for_profile
     from agent.secret_scope import build_profile_secret_scope, current_secret_scope

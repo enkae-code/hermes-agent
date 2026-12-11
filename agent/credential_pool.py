@@ -2592,14 +2592,14 @@ def get_env_prefer_dotenv(key: str) -> str:
     The user's config file is authoritative; stale env vars from parent
     processes (Codex CLI, test scripts) must not override deliberate .env
     changes. load_env() memoizes on mtime, so per-call reads cost a stat().
-    An unresolved ``op://`` reference in .env yields to the already-resolved
-    value from the active secret scope (set by apply_onepassword_secrets());
-    otherwise every provider auth attempt would receive a URL instead of a key.
+    An unresolved ``op://`` reference or ``${VAR}`` template in .env yields to the already-resolved value
+    from the active secret scope (set by apply_onepassword_secrets() / dotenv expansion);
+    otherwise every provider auth attempt would receive a reference instead of a key.
     """
     env_file = load_env()
     raw = env_file.get(key, "").strip()
     scoped_value = (_get_secret(key, "") or "").strip()
-    if raw.startswith("op://") and scoped_value:
+    if (raw.startswith("op://") or "${" in raw) and scoped_value:
         return scoped_value
     return raw or scoped_value
 

@@ -30,6 +30,20 @@ def _home(path, name):
     return home
 
 
+def _templated_home(path, name, credential):
+    home = path / name
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "model:\n  provider: openrouter\n  default: vendor/model\n", encoding="utf-8"
+    )
+    from hermes_constants import OPENROUTER_BASE_URL
+
+    (home / ".env").write_text(
+        f"{credential}\nOPENROUTER_BASE_URL={OPENROUTER_BASE_URL}\n", encoding="utf-8"
+    )
+    return home
+
+
 def test_profile_env_scope_binds_home_and_restores_it(tmp_path, monkeypatch):
     from gateway.session_local import profile_env_scope
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -47,9 +61,79 @@ def test_profile_env_scope_binds_home_and_restores_it(tmp_path, monkeypatch):
             resolve_runtime_provider(requested="openrouter")["api_key"]
             == "fixture-primary"
         )
-        with profile_env_scope(primary):
+        with profile_env_scope(peer):
             with profile_env_scope(peer):
                 assert (
                     resolve_runtime_provider(requested="openrouter")["api_key"]
-                    == "fixture-primary"
+                    == "fixture-peer"
                 )
+
+
+def test_templated_peer_credentials_resolve_in_provider_and_pool(tmp_path, monkeypatch):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from gateway.session_local import profile_env_scope
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    primary = _templated_home(
+        tmp_path,
+        "primary",
+        "PRIMARY_CRED=fixture-primary-expanded\nOPENROUTER_API_KEY=${PRIMARY_CRED}",
+    )
+    peer = _templated_home(
+        tmp_path,
+        "peer",
+        "PEER_CRED=fixture-peer-expanded\nOPENROUTER_API_KEY=${PEER_CRED}",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-stale")
+    with _empty_secret_scope(monkeypatch):
+        with profile_env_scope(peer):
+            assert (
+                get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-peer-expanded"
+            )
+            assert (
+                get_env_value_prefer_dotenv("OPENROUTER_API_KEY")
+                == "fixture-peer-expanded"
+            )
+            assert (
+                resolve_runtime_provider(requested="openrouter")["api_key"]
+                == "fixture-peer-expanded"
+            )
+
+
+def test_templated_primary_credential_resolves_without_scope(tmp_path, monkeypatch):
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    primary = _templated_home(
+        tmp_path,
+        "primary",
+        "PRIMARY_CRED=fixture-primary-expanded\nOPENROUTER_API_KEY=${PRIMARY_CRED}",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-primary-expanded")
+    assert (
+        resolve_runtime_provider(requested="openrouter")["api_key"]
+        == "fixture-primary-expanded"
+    )
+
+
+def test_literal_dotenv_credentials_beat_stale_process_values(tmp_path, monkeypatch):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from gateway.session_local import profile_env_scope
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    primary = _templated_home(
+        tmp_path, "primary", "OPENROUTER_API_KEY=fixture-primary-literal"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-stale")
+    with _empty_secret_scope(monkeypatch):
+        with profile_env_scope(primary):
+            assert (
+                get_env_value_prefer_dotenv("OPENROUTER_API_KEY")
+                == "fixture-primary-literal"
+            )
+            assert (
+                get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-primary-literal"
+            )
