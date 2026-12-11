@@ -240,6 +240,9 @@ async def test_locked_create_is_disabled_and_unadvertised(route_owner):
         ("api_key", "fixture-key"),
         ("client_env", {"LANG": "C"}),
         ("accept_hooks", True),
+        ("follow_profile_config", True),
+        ("safe_mode", True),
+        ("ignore_user_config", True),
     ],
 )
 async def test_locked_create_launch_restrictions_refuse(route_owner, field, value):
@@ -695,11 +698,14 @@ async def test_locked_admission_rechecks_owner_after_key_read(
         return DEFAULT
 
     admission_profile().side_effect = change_owner
+    key = route_owner.home / "gateway" / "route-lock.key"
+    assert not key.exists()
     try:
         reply = await route_owner.rpc(
             "session.create", route_owner.params(request_id="race", fallback="none")
         )
         assert reply["error"]["data"]["reason"] == reason
+        assert not key.exists()
         assert route_owner.counts() == before
     finally:
         owner.retiring = False
@@ -721,6 +727,56 @@ async def test_world_readable_route_lock_key_refuses(route_owner, admission_prof
     )
     assert reply["error"]["data"]["reason"] == "storage_unavailable"
     assert owner.counts() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_missing_key_is_provisioned_only_before_first_lock(route_owner, admission_profile):
+    admission_profile()
+    key = route_owner.home / "gateway" / "route-lock.key"
+    assert not key.exists()
+    params = route_owner.params(request_id="first", fallback="none")
+    first = await route_owner.rpc("session.create", params)
+    sid = first["result"]["session_id"]
+    saved = route_owner.authority.persistence.bindings.receipt(sid)
+    assert saved.policy["route_lock_json"] and key.stat().st_size == 32
+    key.unlink()
+    before = route_owner.counts()
+    second = await route_owner.rpc("session.create", dict(params, request_id="second"))
+    assert second["error"]["data"]["reason"] == "storage_unavailable"
+    assert not key.exists() and route_owner.counts() == before
+    assert route_owner.authority.persistence.bindings.receipt(sid) == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize("case", ["directory-mode", "directory-owner", "hardlink", "oversize"])
+async def test_unsafe_lock_metadata_refuses_before_key_read(route_owner, admission_profile, monkeypatch, case):
+    from gateway import session_route_lock
+
+    admission_profile()
+    key = route_owner.home / "gateway" / "route-lock.key"
+    key.parent.mkdir(exist_ok=True)
+    key.parent.chmod(0o720 if case == "directory-mode" else 0o700)
+    key.write_bytes(b"x" * (33 if case == "oversize" else 32))
+    key.chmod(0o600)
+    if case == "hardlink":
+        (route_owner.home / "linked-key").hardlink_to(key)
+    # No chown privilege is needed: substitute only the descriptor's directory uid.
+    os = session_route_lock.os
+    def metadata(fd):
+        info = os.fstat(fd)
+        if case == "directory-owner" and stat.S_ISDIR(info.st_mode):
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+        return info
+
+    filesystem = SimpleNamespace(**dict(vars(os), fstat=metadata, read=Mock(wraps=os.read)))
+    monkeypatch.setattr(session_route_lock, "os", filesystem)
+    before = route_owner.counts()
+    reply = await route_owner.rpc("session.create", route_owner.params(request_id="metadata", fallback="none"))
+    assert reply["error"]["data"]["reason"] == "storage_unavailable"
+    filesystem.read.assert_not_called()
+    assert route_owner.counts() == before
 
 
 @pytest.mark.asyncio
@@ -789,6 +845,7 @@ def _changed_lock(policy, **fields):
 @pytest.mark.parametrize("case", [
     "refresh", "model", "branch", "metadata", "version", "kind", "marker", "blob",
     "route", "frozen-route", "tag", "seal", "donor-lock", "owner", "lineage", "duplicate-route", "missing-key",
+    "route-value", "policy-model", "noncanonical", "credential-ref", "follow-request", "follow-adopted",
 ])
 async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, admission_profile, case, monkeypatch):
     owner = route_owner
@@ -960,6 +1017,9 @@ async def test_locked_restore_refuses_legacy_route_identity(route_owner, admissi
 
 
 async def _check_cold_refusal(owner, saved, case):
+    from gateway.session_policy import FOLLOW_ADOPTED
+    from gateway.session_route_lock import policy_lock
+
     # Only these recovery cases plant corruption. The donor is a separately minted owner-bound receipt.
     authority = owner.authority
     db = authority.persistence
@@ -969,6 +1029,19 @@ async def _check_cold_refusal(owner, saved, case):
         original = conn.execute("SELECT value FROM state_meta WHERE key=?", (policy_key(sid),)).fetchone()[0]
     receipt = json.loads(original)
     damaged = receipt["policy"]
+    policy_edits = {
+        "route-value": {"route_lock_json": _changed_lock(policy, provider="custom")},
+        "policy-model": {"model": "vendor/other"},
+        "noncanonical": {"route_lock_json": " " + policy["route_lock_json"]},
+        "credential-ref": {"credential_ref": "fixture-ref"},
+        "follow-request": {"request_json": json.dumps(dict(json.loads(policy["request_json"]), follow_profile_config=True))},
+        "follow-adopted": {"config_json": json.dumps({**json.loads(policy["config_json"]), FOLLOW_ADOPTED: True})},
+    }
+    if case in policy_edits:
+        damaged.update(policy_edits[case])
+        # Policy validation must refuse independently of the later MAC verification.
+        with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
+            policy_lock(damaged)
     receipt_edits = {
         "route": {"route": receipt["route"] + ":other"},
         "owner": {"principal_id": receipt["principal_id"] + "-other"},
@@ -1050,6 +1123,7 @@ def _retry_authority(home, instance_id):
 
 def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
     from gateway.session_local import commit_local_session
+    from persistence.authority.bindings import NewSessionBinding
     authority = owner.authority
     db = authority.persistence
     def stage(*, locked=True, **changes):
@@ -1064,6 +1138,9 @@ def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
     exact = stage()
     admission_profile(env=rotated)
     winner, changed = stage(), stage(ignore_rules=True)
+    admission_profile({"default": "vendor/changed"}, env=rotated)
+    new_model = stage()
+    assert new_model["policy"]["model"] == "vendor/changed" != winner["policy"]["model"]
     other_editor = stage(editor={"mcp_servers": [{"name": "other", "command": "other", "args": [], "env": []}]})
     unlocked = stage(locked=False, api_key="fixture-client-key")
     assert exact["policy"]["route_lock_json"] != winner["policy"]["route_lock_json"]
@@ -1072,8 +1149,17 @@ def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
     saved = db.bindings.receipt(sid)
     assert saved.policy["route_lock_json"] == winner["policy"]["route_lock_json"]
     held = authority._local_prefill[sid]
-    result = commit(exact)
-    assert not result.created and result.binding == saved
+    for loser in (exact, new_model):
+        result = commit(loser)
+        assert not result.created and result.binding == saved
+    wrong_route = exact["route"] + ":other"
+    candidate = NewSessionBinding(
+        **dict(exact, route=wrong_route, entry=dict(exact["entry"], session_key=wrong_route)),
+        created_source=None,
+    )
+    with pytest.raises(AuthorityRefusal, match="admission_conflict"):
+        db.bindings.reserve(epoch=authority.epoch, binding=candidate, client_request=exact.client_request, owner=None)
+    assert db.bindings.receipt(sid) == saved
     with pytest.raises(AuthorityRefusal, match="admission_conflict"):
         commit(changed)
     with pytest.raises(AuthorityRefusal, match="admission_conflict"):
@@ -1130,25 +1216,44 @@ async def _cold_create(owner, saved, params):
         return reply
 
 
-async def _other_profile_retry(owner, saved, params, admission_profile, monkeypatch):
-    from gateway import run
+async def _other_profile_retry(owner, saved, params, admission_profile):
+    from hermes_constants import get_process_hermes_home, reset_hermes_home_override, set_hermes_home_override
     home = owner.home.parent / 'second-profile'
     home.mkdir()
-    admission_profile(home=home)
-    monkeypatch.setenv('HERMES_HOME', str(home))
-    monkeypatch.setattr(run, '_hermes_home', home)
-    peer = _retry_authority(home, 'second')
+    peer_key = "sk-or-v1-" + "p" * 32
+    model = "vendor/peer"
+    admission_profile({"default": model}, env={"OPENROUTER_API_KEY": peer_key}, home=home)
+    token = set_hermes_home_override(home)
+    try:
+        peer = _retry_authority(home, "second")
+    finally:
+        reset_hermes_home_override(token)
+    assert get_process_hermes_home() == owner.home
     second = peer.persistence
+    assert second.scope.profile_dir == home
     connection = AuthorityConnection(peer, object(), dict(user_id=saved.principal_id, provider='local',
         profile_id=peer.profile_id, instance_id=peer.instance_id, native_bootstrap=True,
         capabilities=['session:create', 'session:read', 'session:control']))
     try:
         reply = await connection.dispatch({'id': 1, 'method': 'session.create', 'params': params})
+        assert "result" in reply, reply.get("error")
         other = reply['result']['session_id']
         assert other != saved.session_id and owner.authority.persistence.sessions.get(other) is None
         assert second.sessions.get(saved.session_id) is None
         binding = second.bindings.receipt(other)
         assert (binding.profile_id, binding.principal_id) == (str(home), saved.principal_id)
+        lock = json.loads(binding.policy["route_lock_json"])
+        assert lock["model"] == model
+        identity = [str(home), saved.principal_id, saved.request_id, other, binding.route]
+        route = ["api_key", "openrouter", model, _URL, "chat_completions"]
+        signing_key = (home / "gateway" / "route-lock.key").read_bytes()
+
+        def matches(credential):
+            message = json.dumps([1, "credential", identity, route, credential], separators=(",", ":")).encode()
+            return hmac.compare_digest(lock["credential_tag"], hmac.digest(signing_key, message, "sha256").hex())
+
+        assert not matches(_KEY), "peer receipt certified the primary profile's credential"
+        assert matches(peer_key), "peer receipt did not certify its own credential"
     finally:
         await connection.close()
         close_stores_under(home)
@@ -1227,7 +1332,7 @@ async def test_locked_create_retry_returns_the_winner_and_refuses_relock(
             other = (await owner.rpc("session.create", params, ws=ws))["result"]["session_id"]
             assert other != sid and db.bindings.receipt(other).principal_id == "other"
         assert (await owner.rpc("session.create", dict(params, request_id="new")))["result"]["session_id"] != sid
-        await _other_profile_retry(owner, saved, params, admission_profile, monkeypatch)
+        await _other_profile_retry(owner, saved, params, admission_profile)
     assert db.bindings.receipt(sid) == saved
 
 

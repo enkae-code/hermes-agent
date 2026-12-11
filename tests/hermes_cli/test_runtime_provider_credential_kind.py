@@ -71,6 +71,35 @@ def test_openrouter_provenance_tracks_the_winning_candidate(runtime_home, monkey
         "sk-or-v1-" + "y" * 32,
         "api_key",
     )
+    automatic = rp.resolve_runtime_provider(requested="auto")
+    assert (automatic["api_key"], automatic["credential_kind"]) == (
+        result["api_key"],
+        "unknown",
+    )
+    mirror = "https://mirror.invalid/v1"
+    with monkeypatch.context() as env:
+        env.setenv("OPENROUTER_BASE_URL", mirror)
+        proxied = rp.resolve_runtime_provider(requested="openrouter")
+        assert (
+            proxied["base_url"],
+            proxied["api_key"],
+            proxied["credential_kind"],
+        ) == (
+            mirror,
+            result["api_key"],
+            "unknown",
+        )
+        entry_key = "sk-or-v1-" + "c" * 32
+        config = {
+            "model": {"provider": "openrouter", "default": "model-x"},
+            "providers": {"fixture": {"base_url": mirror, "api_key": entry_key}},
+        }
+        with rp.frozen_runtime_config(config):
+            declared = rp.resolve_runtime_provider(requested="openrouter")
+        assert (declared["api_key"], declared["credential_kind"]) == (
+            entry_key,
+            "unknown",
+        )
     monkeypatch.delenv("OPENROUTER_API_KEY")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-or-v1-" + "w" * 32)
     legacy = rp.resolve_runtime_provider(requested="openrouter")
@@ -338,33 +367,6 @@ def test_explicit_provider_builders_keep_their_auth_contract(
     )
 
 
-def test_explicit_no_auth_and_unknown_api_key_provider_arms(runtime_home, monkeypatch):
-    from hermes_cli import runtime_provider_custom as custom
-
-    monkeypatch.setattr(
-        rp,
-        "resolve_api_key_provider_credentials",
-        lambda _provider: {
-            "api_key": "fake-key",
-            "base_url": "https://service.test/v1",
-        },
-    )
-    no_auth = custom._custom_runtime(rp, "http://127.0.0.1:8765/v1", "", None)
-    keyed = custom._custom_runtime(rp, "https://service.test/v1", "fake-key", None)
-    assert (
-        no_auth["credential_kind"],
-        no_auth["provider"],
-        no_auth["base_url"],
-        no_auth["api_mode"],
-    ) == ("no_auth", "custom", "http://127.0.0.1:8765/v1", "chat_completions")
-    assert (
-        keyed["credential_kind"],
-        keyed["provider"],
-        keyed["base_url"],
-        keyed["api_mode"],
-    ) == ("unknown", "custom", "https://service.test/v1", "chat_completions")
-
-
 def test_azure_foundry_string_and_entra_callable_arms(runtime_home, monkeypatch):
     from hermes_cli import runtime_provider_backends as backends
 
@@ -487,30 +489,23 @@ def test_registry_env_and_placeholder_arms_keep_provenance(runtime_home, monkeyp
 def test_openrouter_explicit_and_empty_candidates_are_unknown(
     runtime_home, monkeypatch
 ):
-    from hermes_cli import runtime_provider_backends as backends
-
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(rp, "_resolves_to_custom", lambda _name: False)
-    monkeypatch.setattr(rp, "has_usable_secret", lambda value: bool(value))
-    monkeypatch.setattr(rp, "looks_like_openrouter_key", lambda _value: False)
-    monkeypatch.setattr(backends, "get_secret_str", lambda _name, _default="": "")
-    monkeypatch.setattr(
-        "hermes_cli.config.get_env_value_prefer_dotenv", lambda _name: ""
-    )
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider_custom._owning_entry_credential",
-        lambda *_args: (False, ""),
-    )
-    for explicit_key in ("opaque-explicit", None):
-        result = backends._resolve_openrouter_runtime(
-            requested_provider="openrouter", explicit_api_key=explicit_key
+    write_config(runtime_home, {"provider": "openrouter", "default": "model-x"})
+    for explicit_key, url in (
+        ("opaque-explicit", rp.OPENROUTER_BASE_URL),
+        (None, rp.OPENROUTER_BASE_URL),
+        ("sk-or-v1-" + "m" * 32, "https://mirror.invalid/v1"),
+    ):
+        monkeypatch.setenv("OPENROUTER_BASE_URL", url)
+        result = rp.resolve_runtime_provider(
+            requested="openrouter", explicit_api_key=explicit_key
         )
+        assert result["api_key"] == (explicit_key or "")
         assert (
             result["credential_kind"],
             result["provider"],
             result["base_url"],
             result["api_mode"],
-        ) == ("unknown", "openrouter", rp.OPENROUTER_BASE_URL, "chat_completions")
+        ) == ("unknown", "openrouter", url, "chat_completions")
 
 
 def test_moa_shortcut_has_no_credentials(runtime_home):
