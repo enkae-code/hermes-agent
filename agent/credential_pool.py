@@ -2598,7 +2598,7 @@ def get_env_prefer_dotenv(key: str) -> str:
     if raw.startswith("op://") and scoped_value:
         return scoped_value
     from hermes_cli.env_loader import expand_home_template
-    return expand_home_template(key, raw) if "${" in raw else raw or scoped_value
+    return expand_home_template(key, raw).strip() if "${" in raw else raw or scoped_value
 
 
 # Providers already warned about env-key -> pool ingestion, once per process

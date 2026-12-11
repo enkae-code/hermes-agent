@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 
+import pytest
+
 
 @contextmanager
 def _empty_secret_scope(monkeypatch):
@@ -137,7 +139,13 @@ def test_literal_unmatched_template_marker_beats_stale_process_value(
         assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-literal-${suffix"
 
 
-def test_template_expansion_does_not_use_peer_scope_values(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [("${PEER_ONLY}", ""), ("${PEER_ONLY:-fixture-default}", "fixture-default")],
+)
+def test_template_expansion_does_not_use_peer_scope_values(
+    tmp_path, monkeypatch, template, expected
+):
     from agent.credential_pool import get_env_prefer_dotenv
     from gateway.session_local import profile_env_scope
     from hermes_cli.config import get_env_value_prefer_dotenv
@@ -147,15 +155,81 @@ def test_template_expansion_does_not_use_peer_scope_values(tmp_path, monkeypatch
         "primary",
         "PEER_ONLY=fixture-primary\nOPENROUTER_API_KEY=fixture-primary",
     )
-    peer = _templated_home(tmp_path, "peer", "OPENROUTER_API_KEY=${PEER_ONLY}")
+    peer = _templated_home(tmp_path, "peer", f"OPENROUTER_API_KEY={template}")
     monkeypatch.setenv("HERMES_HOME", str(primary))
     monkeypatch.setenv("PEER_ONLY", "fixture-process")
     with _empty_secret_scope(monkeypatch):
         with profile_env_scope(peer):
-            assert (
-                get_env_value_prefer_dotenv("OPENROUTER_API_KEY") != "fixture-primary"
+            assert get_env_value_prefer_dotenv("OPENROUTER_API_KEY") == expected
+            assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == expected
+
+
+@pytest.mark.parametrize(
+    "credential",
+    [
+        "REF=fixture-home\nOPENROUTER_API_KEY=${REF}",
+        "OPENROUTER_API_KEY=fixture-home",
+        "OPENROUTER_API_KEY=fixture-home-${suffix",
+    ],
+)
+def test_home_value_wins_over_managed_whatever_its_syntax(
+    tmp_path, monkeypatch, credential
+):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / ".env").write_text("OPENROUTER_API_KEY=fixture-managed\n", encoding="utf-8")
+    primary = _templated_home(tmp_path, "primary", credential)
+    expected = "fixture-home-${suffix" if "${suffix" in credential else "fixture-home"
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    with _empty_secret_scope(monkeypatch):
+        assert get_env_value_prefer_dotenv("OPENROUTER_API_KEY") == expected
+        assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == expected
+
+
+def test_launch_scope_template_reads_keep_the_scope_lookup(tmp_path, monkeypatch):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from agent.secret_scope import set_multiplex_active
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from tui_gateway.launch_profile_policy import (
+        activate_multi_profile_hosting,
+        launch_profile_runtime_scope,
+    )
+
+    primary = _templated_home(tmp_path, "primary", "OPENROUTER_API_KEY=${AMBIENT_REF}")
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("AMBIENT_REF", "fixture-entry")
+    activate_multi_profile_hosting()
+    try:
+        with launch_profile_runtime_scope(primary):
+            monkeypatch.setenv("AMBIENT_REF", "fixture-later")
+            assert get_env_value_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-entry"
+            assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-entry"
+            (primary / ".env").write_text(
+                "AMBIENT_REF=fixture-file-rotated\nOPENROUTER_API_KEY=${AMBIENT_REF}\n",
+                encoding="utf-8",
             )
-            assert get_env_prefer_dotenv("OPENROUTER_API_KEY") != "fixture-primary"
+            assert (
+                get_env_value_prefer_dotenv("OPENROUTER_API_KEY")
+                == "fixture-file-rotated"
+            )
+            assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-file-rotated"
+    finally:
+        set_multiplex_active(False)
+
+
+def test_pool_reader_strips_an_expanded_template(tmp_path, monkeypatch):
+    from agent.credential_pool import get_env_prefer_dotenv
+
+    primary = _templated_home(
+        tmp_path, "primary", 'REF=" fixture-padded "\nOPENROUTER_API_KEY=${REF}'
+    )
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    with _empty_secret_scope(monkeypatch):
+        assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-padded"
 
 
 def test_literal_dotenv_credentials_beat_stale_process_values(tmp_path, monkeypatch):

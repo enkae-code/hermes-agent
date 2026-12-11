@@ -470,18 +470,27 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
     templated = {k: v for k, v in raw.items() if "${" in v and secrets.get(k) == v}
     if not templated:
         return
+    resolved = resolve_profile_dotenv(hermes_home, process_home=process_home, template_env=template_env)
+    secrets.update((k, resolved[k]) for k in templated if k in resolved)
+
+
+def resolve_profile_dotenv(hermes_home: Path, *, process_home: Optional[bool], template_env: Optional[dict[str, str]],
+                           include_managed: bool = True) -> dict[str, str]:
+    """*hermes_home*'s dotenv layers with ``${VAR}`` expanded by the scope's rules (see ``_expand_dotenv_templates``):
+    the process's own home against *template_env* (None: the live env, peeled as it is read), another home against
+    process-global vars only. Shared with the dotenv-first readers so the two cannot drift."""
     from hermes_cli.env_loader import resolve_home_dotenv
     owned = _owns(hermes_home, process_home)
     if owned:
-        lookup = template_env  # None: the live env, peeled as it is read
+        lookup = template_env
     else:
         lookup = {k: v for k, v in os.environ.items() if _is_global_env(k)}
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
     # it still differs, as on main).
     pinned = _is_global_env if owned and template_env is not None else None
-    resolved = resolve_home_dotenv(Path(hermes_home), lookup_env=lookup, live_names=pinned)
-    secrets.update((k, resolved[k]) for k in templated if k in resolved)
+    return resolve_home_dotenv(Path(hermes_home), include_managed=include_managed, lookup_env=lookup,
+                               live_names=pinned)
 
 
 def _is_process_home(hermes_home: Path) -> bool:

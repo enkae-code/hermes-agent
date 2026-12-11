@@ -567,7 +567,7 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
             if value is not None and (override or name not in lookup_env)}
 
 
-def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
+def resolve_home_dotenv(home: Path, *, include_managed: bool = True, lookup_env: dict[str, str] | None = None,
                         live_names: Callable[[str], bool] | None = None) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the home's
     ``.env`` then the administrator-managed ``.env``, both with override and ``${VAR}`` expanded by the
@@ -577,10 +577,11 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
     With it, *live_names* marks the names that read the process's own environment instead: a line naming one
     sees its live value, set or unset, and one a line assigns takes what the live resolution gives it (what a
     load published), which later lines then see. ``HERMES_HOME`` reads *home* in both, as the load of *home*
-    saw it: an embedding host mirrors the active turn's profile into the live env's."""
+    saw it: an embedding host mirrors the active turn's profile into the live env's. *include_managed=False*
+    leaves the managed layer out."""
     from hermes_cli import managed_scope
 
-    managed_dir = managed_scope.get_managed_dir()
+    managed_dir = managed_scope.get_managed_dir() if include_managed else None
     layers = [home / ".env", *([managed_dir / ".env"] if managed_dir is not None else [])]
     live_env = None
     if lookup_env is not None:
@@ -609,11 +610,17 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
 
 
 def expand_home_template(key: str, raw: str) -> str:
-    """*raw*, a ``${VAR}`` template from the current home's ``.env``, as the loader's resolver publishes it."""
+    """*raw*, a ``${VAR}`` template from the current home's own ``.env`` (the managed layer is not consulted, as
+    for a literal), expanded as the home's secret scope expands it: under multiplexing the launch home resolves
+    against the frozen launch env, as ``launch_secret_scope``'s rebuilds do, not a later write to the live env."""
+    from agent.secret_scope import _is_process_home, is_multiplex_active, resolve_profile_dotenv
     from hermes_constants import get_hermes_home
 
+    home, policy = get_hermes_home(), _launch_policy()
+    own = _is_process_home(home)
+    templates = policy.launch_template_env() if own and is_multiplex_active() and policy is not None else None
     # ponytail: re-parses the .env per call; callers pass only templated values.
-    return resolve_home_dotenv(get_hermes_home()).get(key, raw)
+    return resolve_profile_dotenv(home, process_home=own, template_env=templates, include_managed=False).get(key, raw)
 
 
 def _release_bridge_claim(name: str) -> None:
