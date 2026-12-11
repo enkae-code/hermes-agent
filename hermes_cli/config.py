@@ -2700,11 +2700,8 @@ def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
         scoped = _scoped_environ_get(key)
         if scoped:
             return scoped
-    if "${" in str(raw):
-        # ponytail: re-parse the .env only for templated values.
-        from hermes_cli.env_loader import resolve_home_dotenv
-        return resolve_home_dotenv(get_hermes_home()).get(key, raw)
-    return raw or _scoped_environ_get(key)
+    from hermes_cli.env_loader import expand_home_template
+    return expand_home_template(key, raw) if "${" in str(raw) else raw or _scoped_environ_get(key)
 
 
 # ---- Config display ----

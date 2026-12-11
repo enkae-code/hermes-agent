@@ -608,6 +608,14 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
     return out
 
 
+def expand_home_template(key: str, raw: str) -> str:
+    """*raw*, a ``${VAR}`` template from the current home's ``.env``, as the loader's resolver publishes it."""
+    from hermes_constants import get_hermes_home
+
+    # ponytail: re-parses the .env per call; callers pass only templated values.
+    return resolve_home_dotenv(get_hermes_home()).get(key, raw)
+
+
 def _release_bridge_claim(name: str) -> None:
     """An operator source now owns *name*: drop the YAML bridge's marker for it, or a value equal to an
     earlier bridged one would still read as the bridge's and be scrubbed from child envs."""
