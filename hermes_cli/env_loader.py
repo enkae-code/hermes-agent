@@ -568,7 +568,7 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
 
 
 def resolve_home_dotenv(home: Path, *, include_managed: bool = True, lookup_env: dict[str, str] | None = None,
-                        live_names: Callable[[str], bool] | None = None) -> dict[str, str]:
+                        live_names: Callable[[str], bool] | None = None, own_text: str | None = None) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the home's
     ``.env`` then the administrator-managed ``.env``, both with override and ``${VAR}`` expanded by the
     same rules against the process's own environment (this process's dotenv output peeled back), each
@@ -578,7 +578,7 @@ def resolve_home_dotenv(home: Path, *, include_managed: bool = True, lookup_env:
     sees its live value, set or unset, and one a line assigns takes what the live resolution gives it (what a
     load published), which later lines then see. ``HERMES_HOME`` reads *home* in both, as the load of *home*
     saw it: an embedding host mirrors the active turn's profile into the live env's. *include_managed=False*
-    leaves the managed layer out."""
+    leaves the managed layer out. *own_text*, when given, is the home's ``.env`` as already read (not re-read)."""
     from hermes_cli import managed_scope
 
     managed_dir = managed_scope.get_managed_dir() if include_managed else None
@@ -598,7 +598,8 @@ def resolve_home_dotenv(home: Path, *, include_managed: bool = True, lookup_env:
     out: dict[str, str] = {}
     for path in layers:
         try:
-            assignments = _parse_dotenv_file(path)
+            assignments = (parse_dotenv_text(own_text) if own_text is not None and path is layers[0]
+                           else _parse_dotenv_file(path))
         except OSError:
             continue
         resolved = _resolve_dotenv_assignments(assignments, lookup_env, override=True, live_env=live_env,
@@ -609,18 +610,17 @@ def resolve_home_dotenv(home: Path, *, include_managed: bool = True, lookup_env:
     return out
 
 
-def expand_home_template(key: str, raw: str) -> str:
-    """*raw*, a ``${VAR}`` template from the current home's own ``.env`` (the managed layer is not consulted, as
-    for a literal), expanded as the home's secret scope expands it: under multiplexing the launch home resolves
-    against the frozen launch env, as ``launch_secret_scope``'s rebuilds do, not a later write to the live env."""
-    from agent.secret_scope import _is_process_home, resolve_profile_dotenv
+def expand_home_template(key: str) -> str:
+    """*key*'s ``${VAR}`` template in the current home's own ``.env`` (the managed layer is not consulted, as for a
+    literal), expanded as the home's secret scope expands it (``resolve_profile_dotenv``), from the text the caller's
+    ``load_env()`` just read: one snapshot, so a failed second read cannot blank a credential still on disk."""
+    from agent.secret_scope import env_file_text, resolve_profile_dotenv
     from hermes_constants import get_hermes_home
 
-    home, policy = get_hermes_home(), _launch_policy()
-    own = _is_process_home(home)
-    templates = policy.launch_template_lookup() if own and policy is not None else None
-    # ponytail: a second .env read (callers pass only templated values); a key gone by then reads ''.
-    return resolve_profile_dotenv(home, process_home=own, template_env=templates, include_managed=False).get(key, "")
+    home = get_hermes_home()
+    # ponytail: a concurrent reader may swap the memo first (a newer snapshot) or drop it (then this reads the file).
+    return resolve_profile_dotenv(home, process_home=None, template_env=None, include_managed=False,
+                                  own_text=env_file_text(home / ".env")).get(key, "")
 
 
 def _release_bridge_claim(name: str) -> None:

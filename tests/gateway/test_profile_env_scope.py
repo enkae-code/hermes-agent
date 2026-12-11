@@ -249,6 +249,36 @@ def test_launch_scope_and_readers_expand_against_the_activation_env(
         set_multiplex_active(False)
 
 
+def test_launch_home_rebuilds_expand_against_the_activation_env(tmp_path, monkeypatch):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from agent.secret_scope import get_secret, set_multiplex_active
+    from gateway.session_local import profile_env_scope
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from tui_gateway.launch_profile_policy import (
+        activate_multi_profile_hosting,
+        follow_launch_bridged_env,
+        launch_profile_runtime_scope,
+    )
+
+    primary = _templated_home(tmp_path, "primary", "OPENROUTER_API_KEY=${AMBIENT_REF}")
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setenv("AMBIENT_REF", "fixture-activation")
+    activate_multi_profile_hosting()
+    try:
+        monkeypatch.setenv("AMBIENT_REF", "fixture-live")
+        with launch_profile_runtime_scope(primary):
+            follow_launch_bridged_env()
+            assert get_secret("OPENROUTER_API_KEY") == "fixture-activation"
+            assert get_env_value_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-activation"
+            assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-activation"
+        with _empty_secret_scope(monkeypatch), profile_env_scope(primary):
+            assert get_secret("OPENROUTER_API_KEY") == "fixture-activation"
+            assert get_env_value_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-activation"
+            assert get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-activation"
+    finally:
+        set_multiplex_active(False)
+
+
 def test_a_key_gone_from_the_file_never_reads_as_its_old_template(
     tmp_path, monkeypatch
 ):
@@ -257,7 +287,38 @@ def test_a_key_gone_from_the_file_never_reads_as_its_old_template(
     primary = _templated_home(tmp_path, "primary", "OTHER=fixture-other")
     monkeypatch.setenv("HERMES_HOME", str(primary))
     monkeypatch.setenv("REF", "fixture-ref")
-    assert expand_home_template("OPENROUTER_API_KEY", "${REF}") == ""
+    assert expand_home_template("OPENROUTER_API_KEY") == ""
+
+
+@pytest.mark.parametrize("reader", ["config", "pool"])
+def test_a_failed_second_read_keeps_the_templated_credential(tmp_path, monkeypatch, reader):
+    import builtins
+    import errno
+    import io
+
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    read = {"config": get_env_value_prefer_dotenv, "pool": get_env_prefer_dotenv}[reader]
+    primary = _templated_home(tmp_path, "primary", "REF=fixture-kept\nOPENROUTER_API_KEY=${REF}")
+    env_file = str(primary / ".env")
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    real_open, opens = io.open, []
+
+    def failing_second_open(file, *args, **kwargs):
+        if str(file) == env_file:
+            opens.append(file)
+            if len(opens) == 2:
+                raise OSError(errno.EIO, "injected EIO", env_file)
+        return real_open(file, *args, **kwargs)
+
+    with _empty_secret_scope(monkeypatch):
+        assert read("OPENROUTER_API_KEY") == "fixture-kept"
+        with monkeypatch.context() as fault:
+            fault.setattr(builtins, "open", failing_second_open)
+            fault.setattr(io, "open", failing_second_open)
+            assert read("OPENROUTER_API_KEY") == "fixture-kept"
+        assert read("OPENROUTER_API_KEY") == "fixture-kept"
 
 
 def test_pool_reader_strips_an_expanded_template(tmp_path, monkeypatch):

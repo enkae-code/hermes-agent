@@ -2701,7 +2701,7 @@ def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
         if scoped:
             return scoped
     from hermes_cli.env_loader import expand_home_template
-    return expand_home_template(key, raw) if "${" in str(raw) else raw or _scoped_environ_get(key)
+    return expand_home_template(key) if "${" in str(raw) else raw or _scoped_environ_get(key)
 
 
 # ---- Config display ----

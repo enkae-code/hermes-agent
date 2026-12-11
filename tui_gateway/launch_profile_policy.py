@@ -78,7 +78,8 @@ def launch_template_env() -> dict[str, str]:
 
 def launch_template_lookup() -> Optional[dict[str, str]]:
     """What the launch home's ``${VAR}``s resolve against: ``launch_template_env`` under multiplexing, else None
-    (the live env). ``launch_secret_scope`` and the dotenv-first readers both take it here, so they agree."""
+    (the live env). ``agent.secret_scope.resolve_profile_dotenv`` takes it for the process's own home, so every
+    scope build and the dotenv-first readers agree."""
     from agent.secret_scope import is_multiplex_active
     return launch_template_env() if is_multiplex_active() else None
 
@@ -265,8 +266,6 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
     # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
     follow_bridged_env(scope)
-    if template_env is None:
-        template_env = launch_template_lookup()
     scope.update(build_profile_secret_scope(Path(launch_home), process_home=process_home, template_env=template_env))
     return scope
 

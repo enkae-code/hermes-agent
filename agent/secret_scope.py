@@ -410,7 +410,7 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
     *process_home* says whether *hermes_home* is this process's own profile, for a caller that decided
     it by another rule (the plugin host's launcher, by the key remembered for the process's own path);
     by default it is ``_is_process_home``, where that path leads now. *template_env* is what the process's
-    own profile's ``.env`` templates resolve against in place of the live process env, its dotenv output
+    own profile's ``.env`` templates resolve against (None: ``resolve_profile_dotenv``'s default), its dotenv output
     already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
     as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
     secrets = load_env_file(Path(hermes_home) / ".env")
@@ -475,13 +475,16 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
 
 
 def resolve_profile_dotenv(hermes_home: Path, *, process_home: Optional[bool], template_env: Optional[dict[str, str]],
-                           include_managed: bool = True) -> dict[str, str]:
+                           include_managed: bool = True, own_text: Optional[str] = None) -> dict[str, str]:
     """*hermes_home*'s dotenv layers with ``${VAR}`` expanded by the scope's rules (see ``_expand_dotenv_templates``):
-    the process's own home against *template_env* (None: the live env, peeled as it is read), another home against
-    process-global vars only. Shared with the dotenv-first readers so the two cannot drift."""
-    from hermes_cli.env_loader import resolve_home_dotenv
+    the process's own home against *template_env* (None: ``launch_template_lookup``, the launch env multiplexing
+    froze, else the live env, peeled as it is read), another home against process-global vars only. Every scope build
+    and the dotenv-first readers resolve here, so none can drift. *own_text* is ``resolve_home_dotenv``'s."""
+    from hermes_cli.env_loader import _launch_policy, resolve_home_dotenv
     owned = _owns(hermes_home, process_home)
     if owned:
+        if template_env is None and (policy := _launch_policy()) is not None:
+            template_env = policy.launch_template_lookup()
         lookup = template_env
     else:
         lookup = {k: v for k, v in os.environ.items() if _is_global_env(k)}
@@ -490,7 +493,15 @@ def resolve_profile_dotenv(hermes_home: Path, *, process_home: Optional[bool], t
     # it still differs, as on main).
     pinned = _is_global_env if owned and template_env is not None else None
     return resolve_home_dotenv(Path(hermes_home), include_managed=include_managed, lookup_env=lookup,
-                               live_names=pinned)
+                               live_names=pinned, own_text=own_text)
+
+
+def env_file_text(env_path: Path) -> Optional[str]:
+    """The text behind ``load_env_file``'s last read of *env_path* (None when none is memoised), so a reader that took
+    a value from that read expands it from the same snapshot instead of reading the file a second time."""
+    with _ENV_FILE_CACHE_LOCK:
+        cached = _ENV_FILE_CACHE.get(str(env_path))
+    return None if cached is None else _decode_env_bytes(cached[0])
 
 
 def _is_process_home(hermes_home: Path) -> bool:
