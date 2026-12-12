@@ -474,6 +474,7 @@ async def test_locked_create_refuses_unsupported_without_provider_or_store_work(
     )
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_locked_create_freezes_unpooled_openrouter_before_staging(
@@ -584,6 +585,7 @@ async def test_locked_create_freezes_unpooled_openrouter_before_staging(
     await _check_admission(route_owner, "route_lock_unsupported")
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_locked_create_never_echoes_credential_material(
@@ -653,6 +655,7 @@ async def test_locked_create_never_echoes_credential_material(
     assert "OPENROUTER_API_KEY" not in repr(owner.frames) + repr(receipts)
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_symlinked_route_lock_key_refuses_before_commit(
@@ -711,6 +714,7 @@ async def test_locked_admission_rechecks_owner_after_key_read(
         owner.retiring = False
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_world_readable_route_lock_key_refuses(route_owner, admission_profile):
@@ -729,9 +733,12 @@ async def test_world_readable_route_lock_key_refuses(route_owner, admission_prof
     assert owner.counts() == before
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_missing_key_is_provisioned_only_before_first_lock(route_owner, admission_profile):
+async def test_missing_key_is_provisioned_only_before_first_lock(
+    route_owner, admission_profile
+):
     admission_profile()
     key = route_owner.home / "gateway" / "route-lock.key"
     assert not key.exists()
@@ -748,10 +755,15 @@ async def test_missing_key_is_provisioned_only_before_first_lock(route_owner, ad
     assert route_owner.authority.persistence.bindings.receipt(sid) == saved
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-@pytest.mark.parametrize("case", ["directory-mode", "directory-owner", "hardlink", "oversize"])
-async def test_unsafe_lock_metadata_refuses_before_key_read(route_owner, admission_profile, monkeypatch, case):
+@pytest.mark.parametrize(
+    "case", ["directory-mode", "directory-owner", "hardlink", "oversize"]
+)
+async def test_unsafe_lock_metadata_refuses_before_key_read(
+    route_owner, admission_profile, monkeypatch, case
+):
     from gateway import session_route_lock
 
     admission_profile()
@@ -764,21 +776,27 @@ async def test_unsafe_lock_metadata_refuses_before_key_read(route_owner, admissi
         (route_owner.home / "linked-key").hardlink_to(key)
     # No chown privilege is needed: substitute only the descriptor's directory uid.
     os = session_route_lock.os
+
     def metadata(fd):
         info = os.fstat(fd)
         if case == "directory-owner" and stat.S_ISDIR(info.st_mode):
             return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
         return info
 
-    filesystem = SimpleNamespace(**dict(vars(os), fstat=metadata, read=Mock(wraps=os.read)))
+    filesystem = SimpleNamespace(
+        **dict(vars(os), fstat=metadata, read=Mock(wraps=os.read))
+    )
     monkeypatch.setattr(session_route_lock, "os", filesystem)
     before = route_owner.counts()
-    reply = await route_owner.rpc("session.create", route_owner.params(request_id="metadata", fallback="none"))
+    reply = await route_owner.rpc(
+        "session.create", route_owner.params(request_id="metadata", fallback="none")
+    )
     assert reply["error"]["data"]["reason"] == "storage_unavailable"
     filesystem.read.assert_not_called()
     assert route_owner.counts() == before
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_commit_rechecks_staged_lock(route_owner, admission_profile):
@@ -787,13 +805,18 @@ async def test_commit_rechecks_staged_lock(route_owner, admission_profile):
     admission_profile()
     owner = route_owner
     staged = await asyncio.to_thread(
-        stage_local_session, owner.authority, owner.remote.actor,
-        owner.params(request_id="staged", fallback="none"), client_local=True,
+        stage_local_session,
+        owner.authority,
+        owner.remote.actor,
+        owner.params(request_id="staged", fallback="none"),
+        client_local=True,
     )
     staged["policy"]["route_lock_json"] = _changed_lock(staged["policy"], seal="0" * 64)
     before = owner.counts()
     with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
-        commit_local_session(owner.authority.persistence, epoch=owner.authority.epoch, receipt=staged)
+        commit_local_session(
+            owner.authority.persistence, epoch=owner.authority.epoch, receipt=staged
+        )
     assert owner.counts() == before
 
 
@@ -812,12 +835,20 @@ def test_locked_stage_without_create_slot(route_owner, admission_profile, monkey
 
     monkeypatch.setattr(session_local, "_admit_create_request", admit_then_disable)
     with owner.no_create_work(), pytest.raises(AuthorityRefusal) as refused:
-        stage_local_session(owner.authority, owner.remote.actor,
-                            owner.params(request_id="slot", fallback="none"), client_local=True)
-    assert (refused.value.reason, refused.value.field) == ("route_lock_unsupported", "fallback")
+        stage_local_session(
+            owner.authority,
+            owner.remote.actor,
+            owner.params(request_id="slot", fallback="none"),
+            client_local=True,
+        )
+    assert (refused.value.reason, refused.value.field) == (
+        "route_lock_unsupported",
+        "fallback",
+    )
     assert owner.authority.persistence.sessions.count_sessions() == 0
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 def test_pending_commit_without_create_slot(route_owner, admission_profile):
     from gateway.session_local import commit_local_session
@@ -825,52 +856,101 @@ def test_pending_commit_without_create_slot(route_owner, admission_profile):
     admission_profile()
     owner = route_owner
     db = owner.authority.persistence
-    staged = stage_local_session(owner.authority, owner.remote.actor,
-                                 owner.params(request_id="slot", fallback="none"), client_local=True)
+    staged = stage_local_session(
+        owner.authority,
+        owner.remote.actor,
+        owner.params(request_id="slot", fallback="none"),
+        client_local=True,
+    )
     assert staged.pending_launch is not None
     del staged.create_slot
     with owner.no_create_work(), pytest.raises(AuthorityRefusal) as refused:
         commit_local_session(db, epoch=owner.authority.epoch, receipt=staged)
-    assert (refused.value.reason, refused.value.field) == ("route_lock_unsupported", "fallback")
+    assert (refused.value.reason, refused.value.field) == (
+        "route_lock_unsupported",
+        "fallback",
+    )
     assert db.sessions.count_sessions() == 0
 
 
 def _changed_lock(policy, **fields):
-    return json.dumps(dict(json.loads(policy["route_lock_json"]), **fields),
-                      sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        dict(json.loads(policy["route_lock_json"]), **fields),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-@pytest.mark.parametrize("case", [
-    "refresh", "model", "branch", "metadata", "version", "kind", "marker", "blob",
-    "route", "frozen-route", "tag", "seal", "donor-lock", "owner", "lineage", "duplicate-route", "missing-key",
-    "route-value", "policy-model", "noncanonical", "credential-ref", "follow-request", "follow-adopted",
-])
-async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, admission_profile, case, monkeypatch):
+@pytest.mark.parametrize(
+    "case",
+    [
+        "refresh",
+        "model",
+        "branch",
+        "metadata",
+        "version",
+        "kind",
+        "marker",
+        "blob",
+        "route",
+        "frozen-route",
+        "tag",
+        "seal",
+        "donor-lock",
+        "owner",
+        "lineage",
+        "duplicate-route",
+        "missing-key",
+        "route-value",
+        "policy-model",
+        "noncanonical",
+        "credential-ref",
+        "follow-request",
+        "follow-adopted",
+    ],
+)
+async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(
+    route_owner, admission_profile, case, monkeypatch
+):
     owner = route_owner
     authority = owner.authority
     db = authority.persistence
     admission_profile()
 
     async def create(request, **fields):
-        reply = await owner.rpc("session.create", owner.params(source="acp", request_id=request, **fields))
+        reply = await owner.rpc(
+            "session.create", owner.params(source="acp", request_id=request, **fields)
+        )
         return reply["result"]["session_id"]
 
     async def mutate(sid, op, **payload):
         row = db.sessions.get(sid)
-        return await owner.rpc("session.mutate", dict(
-            session_id=sid, request_id=op + str(row.runtime_revision) + str(payload),
-            operation=op, payload=payload, expected_revision=row.runtime_revision,
-            expected_generation=row.runtime_generation,
-        ))
+        return await owner.rpc(
+            "session.mutate",
+            dict(
+                session_id=sid,
+                request_id=op + str(row.runtime_revision) + str(payload),
+                operation=op,
+                payload=payload,
+                expected_revision=row.runtime_revision,
+                expected_generation=row.runtime_generation,
+            ),
+        )
 
     sid = await create("locked", fallback="none")
     saved = db.bindings.receipt(sid)
     policy = saved.policy
     if case == "metadata":
-        assert (await mutate(sid, "edit_policy", policy="session"))["result"]["edit_approval_policy"] == "session"
-        assert db.bindings.receipt(sid).policy["route_lock_json"] == policy["route_lock_json"]
+        assert (await mutate(sid, "edit_policy", policy="session"))["result"][
+            "edit_approval_policy"
+        ] == "session"
+        assert (
+            db.bindings.receipt(sid).policy["route_lock_json"]
+            == policy["route_lock_json"]
+        )
         # A physical reset advances the head, not the sealed logical owner.
         target = (await mutate(sid, "reset"))["result"]["target_session_id"]
         advanced = db.bindings.receipt(sid)
@@ -887,21 +967,33 @@ async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, 
             from persistence.authority.runtime import PreparedMutation, parse_mutation
             from unittest.mock import AsyncMock
 
-            target, name = ((session_local_mcp, "prepare_branch_editor") if case == "branch"
-                            else (session_mutation_model, "prepare_model"))
+            target, name = (
+                (session_local_mcp, "prepare_branch_editor")
+                if case == "branch"
+                else (session_mutation_model, "prepare_model")
+            )
             prepare = AsyncMock(wraps=getattr(target, name))
             monkeypatch.setattr(target, name, prepare)
             # The native store also refuses, even with a matching snapshot and unchanged policy.
             row = db.sessions.get(sid)
-            fields = dict(session_id=sid, principal_id=saved.principal_id, request_id="native",
-                          expected_revision=row.runtime_revision, expected_generation=row.runtime_generation,
-                          command=parse_mutation(case, {} if case == "branch" else {"model": policy["model"]}))
+            fields = dict(
+                session_id=sid,
+                principal_id=saved.principal_id,
+                request_id="native",
+                expected_revision=row.runtime_revision,
+                expected_generation=row.runtime_generation,
+                command=parse_mutation(
+                    case, {} if case == "branch" else {"model": policy["model"]}
+                ),
+            )
             prepared = None
             if case == "model":
                 snapshot = db.runtime.prepare_mutation(authority.epoch, **fields)
                 prepared = PreparedMutation(snapshot, {"policy": policy})
             with pytest.raises(AuthorityRefusal, match="route_lock_unsupported"):
-                db.runtime.mutate(authority.epoch, **fields, prepared=prepared, owner=None)
+                db.runtime.mutate(
+                    authority.epoch, **fields, prepared=prepared, owner=None
+                )
             assert db.sessions.get(sid) == row and db.bindings.receipt(sid) == saved
             assert owner.counts() == before
         if case == "model":
@@ -912,7 +1004,9 @@ async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, 
             prepare.assert_not_called()
             # The unlocked switch takes the ordinary resolver's plugin-recovery rung.
             owner.calls["recover_for_provider"].side_effect = None
-            reply = await mutate(plain, "model", model="vendor/other", provider="openrouter")
+            reply = await mutate(
+                plain, "model", model="vendor/other", provider="openrouter"
+            )
             assert "result" in reply, reply.get("error")
             assert reply["result"]["model"] == "vendor/other"
             prepare.assert_awaited_once()
@@ -927,21 +1021,62 @@ async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, 
         else:
             generation = db.sessions.get(plain).runtime_generation
             changed = dict(unlocked, edit_approval_policy="session")
-            assert db.runtime.commit_refreshed_policy(authority.epoch, session_id=plain,
-                old=unlocked, new=changed, generation=generation) == generation + 1
+            assert (
+                db.runtime.commit_refreshed_policy(
+                    authority.epoch,
+                    session_id=plain,
+                    old=unlocked,
+                    new=changed,
+                    generation=generation,
+                )
+                == generation + 1
+            )
             assert db.bindings.receipt(plain).policy == changed
             # Both sides of an add/drop are otherwise internally consistent.
             for target, old, new in (
-                (sid, policy, dict(policy, route_lock_json=_changed_lock(policy, seal="0" * 64))),
-                (sid, policy, dict(policy, route_lock_json=None, request_json=unlocked["request_json"])),
-                (plain, changed, dict(changed, route_lock_json=policy["route_lock_json"], request_json=policy["request_json"])),
+                (
+                    sid,
+                    policy,
+                    dict(policy, route_lock_json=_changed_lock(policy, seal="0" * 64)),
+                ),
+                (
+                    sid,
+                    policy,
+                    dict(
+                        policy,
+                        route_lock_json=None,
+                        request_json=unlocked["request_json"],
+                    ),
+                ),
+                (
+                    plain,
+                    changed,
+                    dict(
+                        changed,
+                        route_lock_json=policy["route_lock_json"],
+                        request_json=policy["request_json"],
+                    ),
+                ),
                 (sid, policy, dict(policy, model="vendor/other")),
                 (sid, policy, dict(policy, request_json=unlocked["request_json"])),
-                (sid, policy, dict(policy, config_json=json.dumps({"model": {"provider": "custom"}}))),
+                (
+                    sid,
+                    policy,
+                    dict(
+                        policy,
+                        config_json=json.dumps({"model": {"provider": "custom"}}),
+                    ),
+                ),
             ):
                 gen = db.sessions.get(target).runtime_generation
                 with pytest.raises(AuthorityRefusal):
-                    db.runtime.commit_refreshed_policy(authority.epoch, session_id=target, old=old, new=new, generation=gen)
+                    db.runtime.commit_refreshed_policy(
+                        authority.epoch,
+                        session_id=target,
+                        old=old,
+                        new=new,
+                        generation=gen,
+                    )
                 assert db.sessions.get(target).runtime_generation == gen
                 assert db.bindings.receipt(target).policy == old
         return
@@ -949,9 +1084,12 @@ async def test_locked_receipt_cannot_be_mutated_removed_or_spliced(route_owner, 
     await _check_cold_refusal(owner, saved, case)
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_locked_reasoning_edit_preserves_frozen_base_url(route_owner, admission_profile):
+async def test_locked_reasoning_edit_preserves_frozen_base_url(
+    route_owner, admission_profile
+):
     from dataclasses import asdict
     from gateway.session_mutation_policy import prepare_reasoning
     from persistence.authority.runtime import PreparedMutation, parse_mutation
@@ -965,19 +1103,30 @@ async def test_locked_reasoning_edit_preserves_frozen_base_url(route_owner, admi
     row = db.sessions.get(sid)
     raw = db.state_meta.get(policy_key(sid))
     payload = {"effort": "high"}
-    fields = dict(session_id=sid, principal_id="owner", request_id="reasoning",
-                  expected_revision=row.runtime_revision, expected_generation=row.runtime_generation,
-                  command=parse_mutation("reasoning", payload))
+    fields = dict(
+        session_id=sid,
+        principal_id="owner",
+        request_id="reasoning",
+        expected_revision=row.runtime_revision,
+        expected_generation=row.runtime_generation,
+        command=parse_mutation("reasoning", payload),
+    )
     snapshot = db.runtime.prepare_mutation(authority.epoch, **fields)
-    edit = await prepare_reasoning(authority, authority.sessions[sid], payload, {"snapshot": asdict(snapshot)})
+    edit = await prepare_reasoning(
+        authority, authority.sessions[sid], payload, {"snapshot": asdict(snapshot)}
+    )
     policy = edit["policy"]
     config = json.loads(policy["config_json"])
     # A trailing slash is a valid OpenRouter endpoint but is still a change to the frozen config.
     config["model"]["base_url"] += "/"
 
     def commit(candidate):
-        return db.runtime.mutate(authority.epoch, **fields, owner=None,
-                                 prepared=PreparedMutation(snapshot, {"policy": candidate}))
+        return db.runtime.mutate(
+            authority.epoch,
+            **fields,
+            owner=None,
+            prepared=PreparedMutation(snapshot, {"policy": candidate}),
+        )
 
     with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
         commit(dict(policy, config_json=json.dumps(config)))
@@ -987,9 +1136,12 @@ async def test_locked_reasoning_edit_preserves_frozen_base_url(route_owner, admi
     assert db.bindings.receipt(sid).policy["config_json"] == policy["config_json"]
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_locked_restore_refuses_legacy_route_identity(route_owner, admission_profile):
+async def test_locked_restore_refuses_legacy_route_identity(
+    route_owner, admission_profile
+):
     from gateway.session_authorities import SessionAuthorities
     from gateway.session_local_recovery import restore_local_session
 
@@ -1006,9 +1158,15 @@ async def test_locked_restore_refuses_legacy_route_identity(route_owner, admissi
     receipt = json.loads(db.state_meta.get(policy_key(sid)))
     assert receipt["route"].startswith("agent:alpha:local:")
     # Ordinary recovery promotes this matching legacy route/entry pair. A sealed receipt must not.
-    receipt["entry"]["session_key"] = receipt["route"] = receipt["route"].replace("agent:alpha:", "agent:main:", 1)
-    raw_holder(db)._execute_write(lambda conn: conn.execute(
-        "UPDATE state_meta SET value=? WHERE key=?", (json.dumps(receipt), policy_key(sid))))
+    receipt["entry"]["session_key"] = receipt["route"] = receipt["route"].replace(
+        "agent:alpha:", "agent:main:", 1
+    )
+    raw_holder(db)._execute_write(
+        lambda conn: conn.execute(
+            "UPDATE state_meta SET value=? WHERE key=?",
+            (json.dumps(receipt), policy_key(sid)),
+        )
+    )
     authority.sessions.pop(sid)
     before = owner.counts()
     with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
@@ -1026,7 +1184,9 @@ async def _check_cold_refusal(owner, saved, case):
     sid, policy = saved.session_id, saved.policy
     holder = raw_holder(db)
     with holder._read_ctx() as conn:
-        original = conn.execute("SELECT value FROM state_meta WHERE key=?", (policy_key(sid),)).fetchone()[0]
+        original = conn.execute(
+            "SELECT value FROM state_meta WHERE key=?", (policy_key(sid),)
+        ).fetchone()[0]
     receipt = json.loads(original)
     damaged = receipt["policy"]
     policy_edits = {
@@ -1034,8 +1194,16 @@ async def _check_cold_refusal(owner, saved, case):
         "policy-model": {"model": "vendor/other"},
         "noncanonical": {"route_lock_json": " " + policy["route_lock_json"]},
         "credential-ref": {"credential_ref": "fixture-ref"},
-        "follow-request": {"request_json": json.dumps(dict(json.loads(policy["request_json"]), follow_profile_config=True))},
-        "follow-adopted": {"config_json": json.dumps({**json.loads(policy["config_json"]), FOLLOW_ADOPTED: True})},
+        "follow-request": {
+            "request_json": json.dumps(
+                dict(json.loads(policy["request_json"]), follow_profile_config=True)
+            )
+        },
+        "follow-adopted": {
+            "config_json": json.dumps(
+                {**json.loads(policy["config_json"]), FOLLOW_ADOPTED: True}
+            )
+        },
     }
     if case in policy_edits:
         damaged.update(policy_edits[case])
@@ -1050,15 +1218,22 @@ async def _check_cold_refusal(owner, saved, case):
     lock_edits = {"version": {"version": 2}, "kind": {"credential_kind": "other"}}
     if case in {"tag", "seal", "donor-lock"}:
         ticket = authority.runner.session_ticket_store.mint(
-            profile_id=authority.profile_id, subject="other-owner", purpose="interactive"
+            profile_id=authority.profile_id,
+            subject="other-owner",
+            purpose="interactive",
         )
         with owner.client.websocket_connect(
             "ws://127.0.0.1/api/ws",
             subprotocols=["hermes-gateway-v1", "hermes-gateway-ticket." + ticket],
         ) as ws:
             assert ws.receive_json()["params"]["payload"]["session_authority"] is True
-            reply = await owner.rpc("session.create", owner.params(
-                source="acp", request_id=saved.request_id, fallback="none"), ws=ws)
+            reply = await owner.rpc(
+                "session.create",
+                owner.params(
+                    source="acp", request_id=saved.request_id, fallback="none"
+                ),
+                ws=ws,
+            )
             donor = db.bindings.receipt(reply["result"]["session_id"])
             assert donor.principal_id != saved.principal_id
         field = "credential_tag" if case == "tag" else "seal"
@@ -1069,6 +1244,7 @@ async def _check_cold_refusal(owner, saved, case):
         damaged["route_lock_json"] = _changed_lock(policy, **lock_edits[case])
     if case in receipt_edits:
         receipt.update(receipt_edits[case])
+
     def drop_marker():
         request = json.loads(damaged["request_json"])
         del request["fallback"]
@@ -1089,8 +1265,14 @@ async def _check_cold_refusal(owner, saved, case):
         other_damage[case]()
     raw = json.dumps(receipt)
     if case == "duplicate-route":
-        raw = '{"route":"other",' + raw[1:]  # last-wins would silently recover the valid original
-    holder._execute_write(lambda conn: conn.execute("UPDATE state_meta SET value=? WHERE key=?", (raw, policy_key(sid))))
+        raw = (
+            '{"route":"other",' + raw[1:]
+        )  # last-wins would silently recover the valid original
+    holder._execute_write(
+        lambda conn: conn.execute(
+            "UPDATE state_meta SET value=? WHERE key=?", (raw, policy_key(sid))
+        )
+    )
     authority.sessions.pop(sid)
     from gateway.session_local_recovery import recover_local_sessions
 
@@ -1104,33 +1286,46 @@ async def _check_cold_refusal(owner, saved, case):
 @contextmanager
 def _retry_socket(owner, subject):
     ticket = owner.authority.runner.session_ticket_store.mint(
-        profile_id=str(owner.home), subject=subject, purpose="interactive")
-    with owner.client.websocket_connect("ws://127.0.0.1/api/ws", subprotocols=[
-            "hermes-gateway-v1", "hermes-gateway-ticket." + ticket]) as ws:
+        profile_id=str(owner.home), subject=subject, purpose="interactive"
+    )
+    with owner.client.websocket_connect(
+        "ws://127.0.0.1/api/ws",
+        subprotocols=["hermes-gateway-v1", "hermes-gateway-ticket." + ticket],
+    ) as ws:
         assert ws.receive_json()["params"]["payload"]["session_authority"]
         yield ws
 
 
 def _retry_authority(home, instance_id):
     from gateway import run
+
     runner = run.GatewayRunner(GatewayConfig(sessions_dir=home / "sessions"))
     db = runner.session_store.persistence
     runner.session_authority = SessionAuthority(
-        runner, profile_id=str(home), instance_id=instance_id, persistence=db,
-        epoch=db.runtime.begin_epoch(instance_id=instance_id), allow_route_lock_create=True)
+        runner,
+        profile_id=str(home),
+        instance_id=instance_id,
+        persistence=db,
+        epoch=db.runtime.begin_epoch(instance_id=instance_id),
+        allow_route_lock_create=True,
+    )
     return runner.session_authority
 
 
 def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
     from gateway.session_local import commit_local_session
     from persistence.authority.bindings import NewSessionBinding
+
     authority = owner.authority
     db = authority.persistence
+
     def stage(*, locked=True, **changes):
         launch = dict(params, **changes)
         if not locked:
-            del launch['fallback']
-        return stage_local_session(authority, owner.remote.actor, launch, client_local=True)
+            del launch["fallback"]
+        return stage_local_session(
+            authority, owner.remote.actor, launch, client_local=True
+        )
 
     def commit(receipt):
         return commit_local_session(db, epoch=authority.epoch, receipt=receipt)
@@ -1141,7 +1336,13 @@ def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
     admission_profile({"default": "vendor/changed"}, env=rotated)
     new_model = stage()
     assert new_model["policy"]["model"] == "vendor/changed" != winner["policy"]["model"]
-    other_editor = stage(editor={"mcp_servers": [{"name": "other", "command": "other", "args": [], "env": []}]})
+    other_editor = stage(
+        editor={
+            "mcp_servers": [
+                {"name": "other", "command": "other", "args": [], "env": []}
+            ]
+        }
+    )
     unlocked = stage(locked=False, api_key="fixture-client-key")
     assert exact["policy"]["route_lock_json"] != winner["policy"]["route_lock_json"]
     commit(winner)
@@ -1154,11 +1355,20 @@ def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
         assert not result.created and result.binding == saved
     wrong_route = exact["route"] + ":other"
     candidate = NewSessionBinding(
-        **dict(exact, route=wrong_route, entry=dict(exact["entry"], session_key=wrong_route)),
+        **dict(
+            exact,
+            route=wrong_route,
+            entry=dict(exact["entry"], session_key=wrong_route),
+        ),
         created_source=None,
     )
     with pytest.raises(AuthorityRefusal, match="admission_conflict"):
-        db.bindings.reserve(epoch=authority.epoch, binding=candidate, client_request=exact.client_request, owner=None)
+        db.bindings.reserve(
+            epoch=authority.epoch,
+            binding=candidate,
+            client_request=exact.client_request,
+            owner=None,
+        )
     assert db.bindings.receipt(sid) == saved
     with pytest.raises(AuthorityRefusal, match="admission_conflict"):
         commit(changed)
@@ -1166,18 +1376,22 @@ def _overlapping_retry(owner, params, admission_profile, rotated, discovery):
         commit(other_editor)
     with pytest.raises(AuthorityRefusal, match="admission_conflict"):
         commit(unlocked)
-    assert not getattr(authority, '_local_launch_keys', {})
+    assert not getattr(authority, "_local_launch_keys", {})
     discovery.assert_called_once()
-    assert list(authority._local_editor_mcp.values()) == [params["editor"]["mcp_servers"]]
+    assert list(authority._local_editor_mcp.values()) == [
+        params["editor"]["mcp_servers"]
+    ]
     assert db.bindings.receipt(sid) == saved and authority._local_prefill[sid] is held
     assert db.sessions.count_sessions() == 1
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 @pytest.mark.parametrize("locked_wins", [True, False])
-async def test_flip_after_unlocked_key_staging_keeps_only_winners_key(route_owner, admission_profile, locked_wins,
-                                                                      monkeypatch):
+async def test_flip_after_unlocked_key_staging_keeps_only_winners_key(
+    route_owner, admission_profile, locked_wins, monkeypatch
+):
     from gateway.session_local import commit_local_session
     from tools.mcp import manager
 
@@ -1187,22 +1401,33 @@ async def test_flip_after_unlocked_key_staging_keeps_only_winners_key(route_owne
     servers = [{"name": "fixture", "command": "fixture", "args": [], "env": []}]
     discovery = Mock(return_value=None)
     monkeypatch.setattr(manager, "register_mcp_servers", discovery)
-    plain = stage_local_session(authority, route_owner.remote.actor,
-                                dict(params, api_key="fixture-key", editor={"mcp_servers": servers}), client_local=True)
+    plain = stage_local_session(
+        authority,
+        route_owner.remote.actor,
+        dict(params, api_key="fixture-key", editor={"mcp_servers": servers}),
+        client_local=True,
+    )
     discovery.assert_called_once()
     assert list(authority._local_launch_keys.values()) == ["fixture-key"]
-    locked = stage_local_session(authority, route_owner.remote.actor, dict(params, fallback="none"), client_local=True)
+    locked = stage_local_session(
+        authority,
+        route_owner.remote.actor,
+        dict(params, fallback="none"),
+        client_local=True,
+    )
     winner, loser = (locked, plain) if locked_wins else (plain, locked)
     db = authority.persistence
     saved = commit_local_session(db, epoch=authority.epoch, receipt=winner)
     assert saved.created
     expected = [] if locked_wins else ["fixture-key"]
-    assert list(getattr(authority, '_local_launch_keys', {}).values()) == expected
+    assert list(getattr(authority, "_local_launch_keys", {}).values()) == expected
     with pytest.raises(AuthorityRefusal, match="admission_conflict"):
         commit_local_session(db, epoch=authority.epoch, receipt=loser)
-    assert db.bindings.receipt(winner['session_id']) == saved.binding
-    assert list(getattr(authority, '_local_launch_keys', {}).values()) == expected
-    assert list(authority._local_editor_mcp.values()) == ([] if locked_wins else [servers])
+    assert db.bindings.receipt(winner["session_id"]) == saved.binding
+    assert list(getattr(authority, "_local_launch_keys", {}).values()) == expected
+    assert list(authority._local_editor_mcp.values()) == (
+        [] if locked_wins else [servers]
+    )
     discovery.assert_called_once()
 
 
@@ -1217,12 +1442,19 @@ async def _cold_create(owner, saved, params):
 
 
 async def _other_profile_retry(owner, saved, params, admission_profile):
-    from hermes_constants import get_process_hermes_home, reset_hermes_home_override, set_hermes_home_override
-    home = owner.home.parent / 'second-profile'
+    from hermes_constants import (
+        get_process_hermes_home,
+        reset_hermes_home_override,
+        set_hermes_home_override,
+    )
+
+    home = owner.home.parent / "second-profile"
     home.mkdir()
     peer_key = "sk-or-v1-" + "p" * 32
     model = "vendor/peer"
-    admission_profile({"default": model}, env={"OPENROUTER_API_KEY": peer_key}, home=home)
+    admission_profile(
+        {"default": model}, env={"OPENROUTER_API_KEY": peer_key}, home=home
+    )
     token = set_hermes_home_override(home)
     try:
         peer = _retry_authority(home, "second")
@@ -1231,28 +1463,58 @@ async def _other_profile_retry(owner, saved, params, admission_profile):
     assert get_process_hermes_home() == owner.home
     second = peer.persistence
     assert second.scope.profile_dir == home
-    connection = AuthorityConnection(peer, object(), dict(user_id=saved.principal_id, provider='local',
-        profile_id=peer.profile_id, instance_id=peer.instance_id, native_bootstrap=True,
-        capabilities=['session:create', 'session:read', 'session:control']))
+    connection = AuthorityConnection(
+        peer,
+        object(),
+        dict(
+            user_id=saved.principal_id,
+            provider="local",
+            profile_id=peer.profile_id,
+            instance_id=peer.instance_id,
+            native_bootstrap=True,
+            capabilities=["session:create", "session:read", "session:control"],
+        ),
+    )
     try:
-        reply = await connection.dispatch({'id': 1, 'method': 'session.create', 'params': params})
+        reply = await connection.dispatch(
+            {"id": 1, "method": "session.create", "params": params}
+        )
         assert "result" in reply, reply.get("error")
-        other = reply['result']['session_id']
-        assert other != saved.session_id and owner.authority.persistence.sessions.get(other) is None
+        other = reply["result"]["session_id"]
+        assert (
+            other != saved.session_id
+            and owner.authority.persistence.sessions.get(other) is None
+        )
         assert second.sessions.get(saved.session_id) is None
         binding = second.bindings.receipt(other)
-        assert (binding.profile_id, binding.principal_id) == (str(home), saved.principal_id)
+        assert (binding.profile_id, binding.principal_id) == (
+            str(home),
+            saved.principal_id,
+        )
         lock = json.loads(binding.policy["route_lock_json"])
         assert lock["model"] == model
-        identity = [str(home), saved.principal_id, saved.request_id, other, binding.route]
+        identity = [
+            str(home),
+            saved.principal_id,
+            saved.request_id,
+            other,
+            binding.route,
+        ]
         route = ["api_key", "openrouter", model, _URL, "chat_completions"]
         signing_key = (home / "gateway" / "route-lock.key").read_bytes()
 
         def matches(credential):
-            message = json.dumps([1, "credential", identity, route, credential], separators=(",", ":")).encode()
-            return hmac.compare_digest(lock["credential_tag"], hmac.digest(signing_key, message, "sha256").hex())
+            message = json.dumps(
+                [1, "credential", identity, route, credential], separators=(",", ":")
+            ).encode()
+            return hmac.compare_digest(
+                lock["credential_tag"],
+                hmac.digest(signing_key, message, "sha256").hex(),
+            )
 
-        assert not matches(_KEY), "peer receipt certified the primary profile's credential"
+        assert not matches(_KEY), (
+            "peer receipt certified the primary profile's credential"
+        )
         assert matches(peer_key), "peer receipt did not certify its own credential"
     finally:
         await connection.close()
@@ -1261,16 +1523,26 @@ async def _other_profile_retry(owner, saved, params, admission_profile):
 
 async def _replay_retry(owner, params, saved, reads, discovery, monkeypatch):
     from gateway import session_open, session_policy
+
     probes = []
-    for module, name in ((session_open, "open_local"), (session_policy, "refresh_profile_hooks")):
+    for module, name in (
+        (session_open, "open_local"),
+        (session_policy, "refresh_profile_hooks"),
+    ):
         probe = Mock(wraps=getattr(module, name))
         monkeypatch.setattr(module, name, probe)
         probes.append(probe)
     bound = owner.calls["bind_editor_mcp"].call_count
     for cold in (False, True):
-        reply = await _cold_create(owner, saved, params) if cold else await owner.rpc("session.create", params)
+        reply = (
+            await _cold_create(owner, saved, params)
+            if cold
+            else await owner.rpc("session.create", params)
+        )
         assert reply["result"]["session_id"] == saved.session_id
-        assert not any(c.args[0] == "OPENROUTER_API_KEY" for c in reads.call_args_list), "retry selected a credential"
+        assert not any(
+            c.args[0] == "OPENROUTER_API_KEY" for c in reads.call_args_list
+        ), "retry selected a credential"
         assert owner.authority.persistence.bindings.receipt(saved.session_id) == saved
         assert owner.calls["bind_editor_mcp"].call_count == bound
         discovery.assert_called_once()
@@ -1278,6 +1550,7 @@ async def _replay_retry(owner, params, saved, reads, discovery, monkeypatch):
             probe.assert_not_called()
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 @pytest.mark.parametrize("case", ["replay", "changed", "flip", "isolation", "overlap"])
@@ -1289,17 +1562,25 @@ async def test_locked_create_retry_returns_the_winner_and_refuses_relock(
     owner = route_owner
     authority = owner.authority
     db = authority.persistence
-    params = owner.params(source="acp", request_id="retry", fallback="none", ignore_rules=False)
+    params = owner.params(
+        source="acp", request_id="retry", fallback="none", ignore_rules=False
+    )
     if case in {"overlap", "replay"}:
         from tools.mcp import manager
+
         # The discovery edge reports an offline editor; policy, manifest and reservation are real.
         discovery = Mock(return_value=None)
         monkeypatch.setattr(manager, "register_mcp_servers", discovery)
-        params["editor"] = {"mcp_servers": [{"name": "fixture", "command": "fixture", "args": [], "env": []}]}
+        params["editor"] = {
+            "mcp_servers": [
+                {"name": "fixture", "command": "fixture", "args": [], "env": []}
+            ]
+        }
     rotated = {"OPENROUTER_API_KEY": "sk-or-v1-" + "y" * 32}
     reads = admission_profile()
     if case == "overlap":
         from gateway import session_worker_construct as worker
+
         read = Mock(wraps=worker._read_prefill)
         monkeypatch.setattr(worker, "_read_prefill", read)
         _overlapping_retry(owner, params, admission_profile, rotated, discovery)
@@ -1320,39 +1601,74 @@ async def test_locked_create_retry_returns_the_winner_and_refuses_relock(
         reply = await owner.rpc("session.create", plain)
         assert reply["error"]["data"]["reason"] == "admission_conflict"
         plain = dict(plain, request_id="plain")
-        assert (await owner.rpc("session.create", dict(plain, title="Other session")))["result"]["session_id"] != sid
-        reply = await owner.rpc("session.create", dict(plain, title="Other session", request_id=saved.request_id))
+        assert (await owner.rpc("session.create", dict(plain, title="Other session")))[
+            "result"
+        ]["session_id"] != sid
+        reply = await owner.rpc(
+            "session.create",
+            dict(plain, title="Other session", request_id=saved.request_id),
+        )
         assert reply["error"]["data"]["reason"] == "admission_conflict"
         reply = await owner.rpc("session.create", dict(plain, fallback="none"))
         assert reply["error"]["data"]["reason"] == "admission_conflict"
     else:
         with pytest.raises(AuthorityRefusal, match="profile_mismatch"):
-            stage_local_session(authority, replace(owner.remote.actor, profile_id="other"), params, client_local=True)
+            stage_local_session(
+                authority,
+                replace(owner.remote.actor, profile_id="other"),
+                params,
+                client_local=True,
+            )
         with _retry_socket(owner, "other") as ws:
-            other = (await owner.rpc("session.create", params, ws=ws))["result"]["session_id"]
+            other = (await owner.rpc("session.create", params, ws=ws))["result"][
+                "session_id"
+            ]
             assert other != sid and db.bindings.receipt(other).principal_id == "other"
-        assert (await owner.rpc("session.create", dict(params, request_id="new")))["result"]["session_id"] != sid
+        assert (await owner.rpc("session.create", dict(params, request_id="new")))[
+            "result"
+        ]["session_id"] != sid
         await _other_profile_retry(owner, saved, params, admission_profile)
     assert db.bindings.receipt(sid) == saved
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_unlocked_retry_keeps_the_frozen_alias_client_env_and_explicit_key(route_owner, admission_profile):
+async def test_unlocked_retry_keeps_the_frozen_alias_client_env_and_explicit_key(
+    route_owner, admission_profile
+):
     owner = route_owner
-    alias = {"model": "vendor/model", "provider": "custom", "base_url": "http://fake.invalid/v1", "api_key": "alias-key"}
+    alias = {
+        "model": "vendor/model",
+        "provider": "custom",
+        "base_url": "http://fake.invalid/v1",
+        "api_key": "alias-key",
+    }
     admission_profile(root={"model_aliases": {"fixture-alias": alias}})
-    params = owner.params(request_id="alias", model="fixture-alias", client_env={"HERMES_EPHEMERAL_SYSTEM_PROMPT": "first"})
+    params = owner.params(
+        request_id="alias",
+        model="fixture-alias",
+        client_env={"HERMES_EPHEMERAL_SYSTEM_PROMPT": "first"},
+    )
     sid = (await owner.rpc("session.create", params))["result"]["session_id"]
     saved = owner.authority.persistence.bindings.receipt(sid)
-    assert json.loads(saved.policy['request_json'])['model_requested'] == 'fixture-alias'
+    assert (
+        json.loads(saved.policy["request_json"])["model_requested"] == "fixture-alias"
+    )
     admission_profile()  # The alias no longer exists in the current profile.
     assert (await owner.rpc("session.create", params))["result"]["session_id"] == sid
-    reply = await owner.rpc("session.create", dict(params, client_env={"HERMES_EPHEMERAL_SYSTEM_PROMPT": "changed"}))
+    reply = await owner.rpc(
+        "session.create",
+        dict(params, client_env={"HERMES_EPHEMERAL_SYSTEM_PROMPT": "changed"}),
+    )
     assert reply["error"]["data"]["reason"] == "invalid_params"
     assert owner.authority.persistence.bindings.receipt(sid) == saved
 
-    explicit = owner.params(request_id="explicit", model="m", base_url="http://fake.invalid/v1", api_key="fixture-key")
+    explicit = owner.params(
+        request_id="explicit",
+        model="m",
+        base_url="http://fake.invalid/v1",
+        api_key="fixture-key",
+    )
     sid = (await owner.rpc("session.create", explicit))["result"]["session_id"]
     assert (await owner.rpc("session.create", explicit))["result"]["session_id"] == sid
     reply = await owner.rpc("session.create", dict(explicit, api_key="different"))
@@ -1360,11 +1676,19 @@ async def test_unlocked_retry_keeps_the_frozen_alias_client_env_and_explicit_key
 
 
 @pytest.mark.asyncio
-async def test_unlocked_alias_retry_normalizes_explicit_provider(route_owner, admission_profile):
+async def test_unlocked_alias_retry_normalizes_explicit_provider(
+    route_owner, admission_profile
+):
     owner = route_owner
-    alias = {"model": "vendor/model", "provider": "custom", "base_url": "http://fake.invalid/v1"}
+    alias = {
+        "model": "vendor/model",
+        "provider": "custom",
+        "base_url": "http://fake.invalid/v1",
+    }
     admission_profile(root={"model_aliases": {"fixture-alias": alias}})
-    params = owner.params(request_id="spaces", model="fixture-alias", provider=" custom ")
+    params = owner.params(
+        request_id="spaces", model="fixture-alias", provider=" custom "
+    )
     sid = (await owner.rpc("session.create", params))["result"]["session_id"]
     saved = owner.authority.persistence.bindings.receipt(sid)
     assert json.loads(saved.policy["request_json"])["provider"] == "custom"
@@ -1374,9 +1698,12 @@ async def test_unlocked_alias_retry_normalizes_explicit_provider(route_owner, ad
     assert reply["error"]["data"]["reason"] == "invalid_params"
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_locked_resume_after_profile_edit_skips_refresh(route_owner, admission_profile, monkeypatch, caplog):
+async def test_locked_resume_after_profile_edit_skips_refresh(
+    route_owner, admission_profile, monkeypatch, caplog
+):
     owner = route_owner
     admission_profile()
     params = owner.params(request_id="refresh", fallback="none")
@@ -1389,22 +1716,30 @@ async def test_locked_resume_after_profile_edit_skips_refresh(route_owner, admis
     calls = []
 
     def observed(self, *args, **kwargs):
-        calls.append(kwargs['session_id'])
+        calls.append(kwargs["session_id"])
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(cls, 'commit_refreshed_policy', observed)
+    monkeypatch.setattr(cls, "commit_refreshed_policy", observed)
     with _retry_socket(owner, saved.principal_id) as ws:
         caplog.clear()
-        reply = await owner.rpc('session.resume', {'session_id': sid}, ws=ws)
-    assert reply['result']['session_id'] == sid and db.bindings.receipt(sid) == saved
+        reply = await owner.rpc("session.resume", {"session_id": sid}, ws=ws)
+    assert reply["result"]["session_id"] == sid and db.bindings.receipt(sid) == saved
     assert not calls
-    assert not [r for r in caplog.records if r.levelno >= 30 and r.name == 'gateway.session_policy_refresh']
+    assert not [
+        r
+        for r in caplog.records
+        if r.levelno >= 30 and r.name == "gateway.session_policy_refresh"
+    ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("locked", [False, True])
+@pytest.mark.parametrize(
+    "locked", [False, pytest.param(True, marks=pytest.mark.platforms("posix"))]
+)
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_resume_of_a_copied_chat_id_is_refused(route_owner, admission_profile, locked):
+async def test_resume_of_a_copied_chat_id_is_refused(
+    route_owner, admission_profile, locked
+):
     """A row naming a local session's chat_id outside its lineage resumes nothing, before any seal check."""
     from persistence import SessionId
     from persistence.conversation.sessions import NewSession
@@ -1412,184 +1747,254 @@ async def test_resume_of_a_copied_chat_id_is_refused(route_owner, admission_prof
     owner = route_owner
     admission_profile()
     lock = {"fallback": "none"} if locked else {}
-    sid = (await owner.rpc("session.create", owner.params(request_id="copied-owner", **lock)))["result"]["session_id"]
+    params = owner.params(request_id="copied-owner", **lock)
+    sid = (await owner.rpc("session.create", params))["result"]["session_id"]
     db = owner.authority.persistence
-    db.sessions.create(NewSession(session_id=SessionId("copied"), source="cli", chat_id=sid, user_id="owner"))
+    db.sessions.create(
+        NewSession(
+            session_id=SessionId("copied"), source="cli", chat_id=sid, user_id="owner"
+        )
+    )
     reply = await owner.rpc("session.resume", {"session_id": "copied"})
+    assert reply["error"]["data"]["reason"] == "storage_unavailable"
+
+
+@pytest_asyncio.fixture
+async def native_reader(route_owner):
+    owner = route_owner
+    identity = dict(
+        user_id="owner",
+        provider="local",
+        native_bootstrap=True,
+        profile_id=str(owner.home),
+        instance_id=owner.authority.instance_id,
+    )
+    connection = AuthorityConnection(owner.authority, object(), identity)
+    try:
+        yield connection
+    finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize("operation", ["resume", "omit", "attach"])
+async def test_unlocked_reconnect_during_drain(
+    route_owner, native_reader, operation, monkeypatch
+):
+    from gateway.session_contract import SessionRef
+
+    owner = route_owner
+    params = owner.params(request_id="drain")
+    create = dict(id=0, method="session.create", params=params)
+    created = await native_reader.dispatch(create)
+    sid = created["result"]["session_id"]
+    monkeypatch.setattr(owner.authority.runner, "_draining", True)
+    if operation == "attach":
+        ref = SessionRef(str(owner.home), sid)
+        snapshot = await owner.authority.attach(native_reader.actor, ref)
+        assert snapshot.handle.ref == ref
+    else:
+        params = {"session_id": sid, "omit_messages": operation == "omit"}
+        reply = await native_reader.dispatch(
+            dict(id=1, method="session.resume", params=params)
+        )
+        assert reply["result"]["session_id"] == sid
+
+
+@pytest_asyncio.fixture
+async def locked_retry(route_owner, admission_profile, native_reader):
+    import fcntl
+    import os
+
+    owner = route_owner
+    admission_profile()
+    params = owner.params(request_id="contention", fallback="none")
+    create = dict(id=0, method="session.create", params=params)
+    assert "result" in await native_reader.dispatch(create)
+    fd = os.open(owner.home / "gateway", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield native_reader, dict(create, id=1)
+    finally:
+        os.close(fd)
+
+
+async def _ping_during_verification(connection, operation, monkeypatch):
+    import fcntl
+    import threading
+
+    attempted, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    owner_thread = threading.get_ident()
+    real_flock = fcntl.flock
+    on_loop = []
+
+    def pause_verification(fd, flags):
+        if flags & fcntl.LOCK_NB:
+            # A resume can verify more than once (selector and attach). Check every attempt.
+            on_loop.append(threading.get_ident() == owner_thread)
+            loop.call_soon_threadsafe(attempted.set)
+            assert release.wait(4)
+        return real_flock(fd, flags)
+
+    monkeypatch.setattr(fcntl, "flock", pause_verification)
+    pending = asyncio.create_task(operation)
+    try:
+        await asyncio.wait_for(attempted.wait(), 2)
+        ping = await asyncio.wait_for(
+            connection.dispatch(dict(id=22, method="ping", params={})), 2
+        )
+        assert ping["result"]["pong"] is True and not pending.done()
+    finally:
+        release.set()
+        result = await pending
+    assert on_loop and not any(on_loop)
+    return result
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation",
+    (
+        "resume omit title latest attach cold no-history history transcript events.since "
+        "info worktrees config.get prompt.btw preview.restart handoff.state"
+    ).split(),
+)
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_contended_seal_check_does_not_block_owner_loop(
+    route_owner, admission_profile, native_reader, monkeypatch, operation
+):
+    from gateway.session_contract import SessionRef
+    from tests.fixtures.storage_seed import seed_messages
+
+    owner = route_owner
+    admission_profile()
+    params = owner.params(request_id=f"seal-{operation}", fallback="none")
+    created = await native_reader.dispatch(
+        dict(id=0, method="session.create", params=params)
+    )
+    sid = created["result"]["session_id"]
+    authority, connection = owner.authority, native_reader
+    ref = SessionRef(str(owner.home), sid)
+    if operation in {"attach", "cold", "no-history"}:
+        if operation == "cold":
+            authority.sessions.pop(sid)
+        read = authority.attach(
+            connection.actor, ref, history=operation != "no-history"
+        )
+        snapshot = await _ping_during_verification(connection, read, monkeypatch)
+        assert snapshot.handle.ref == ref
+        return
+    params = {"session_id": sid}
+    if operation not in {"resume", "omit", "title", "latest"}:
+        method = f"session.{operation}"
+        if operation in {"prompt.btw", "preview.restart"}:
+            from gateway import session_tui_side
+
+            spawn = Mock(return_value={"task_id": "side"})
+            monkeypatch.setattr(session_tui_side, "_spawn", spawn)
+            method = operation
+            params["text" if method == "prompt.btw" else "url"] = "http://localhost"
+        elif operation != "history":
+            authority.sessions.pop(sid)
+            if operation == "handoff.state":
+                method = operation
+            if operation == "config.get":
+                method = operation
+                params["key"] = "busy"
+        read = connection.dispatch(dict(id=21, method=method, params=params))
+        assert "result" in await _ping_during_verification(
+            connection, read, monkeypatch
+        )
+        if operation in {"prompt.btw", "preview.restart"}:
+            spawn.assert_called_once()
+        return
+    if operation == "title":
+        authority.persistence.sessions.set_title(sid, "contention")
+        params = {"title": "contention"}
+    elif operation == "latest":
+        seed_messages(authority.persistence, sid, {"role": "user", "content": "hi"})
+        params = {"latest": "cli"}
+    elif operation == "omit":
+        params["omit_messages"] = True
+    read = connection.dispatch(dict(id=21, method="session.resume", params=params))
+    reply = await _ping_during_verification(connection, read, monkeypatch)
+    assert reply["result"]["session_id"] == sid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [False, True], indirect=True)
+async def test_unlocked_create_reservation_does_not_block_owner_loop(
+    route_owner, monkeypatch
+):
+    from threading import Event
+    from gateway import session_local
+
+    owner = route_owner
+    entered, release, second_stage = Event(), Event(), Event()
+
+    original_stage = session_local.stage_local_session
+
+    def observe_stage(*args, **kwargs):
+        if entered.is_set():
+            second_stage.set()
+        return original_stage(*args, **kwargs)
+
+    monkeypatch.setattr(session_local, "stage_local_session", observe_stage)
+    bindings = owner.authority.persistence.bindings
+    reserve = bindings.reserve
+
+    def paused_reserve(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(4)
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(bindings, "reserve", paused_reserve)
+    params = owner.params(request_id="paused-reservation")
+    create1 = asyncio.create_task(
+        owner.remote.dispatch(dict(id=1, method="session.create", params=params))
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        create2 = asyncio.create_task(
+            owner.remote.dispatch(dict(id=2, method="session.create", params=params))
+        )
+        assert await asyncio.to_thread(second_stage.wait, 2)
+        ping = await asyncio.wait_for(
+            owner.remote.dispatch(dict(id=3, method="ping", params={})), 2
+        )
+        assert ping["result"]["pong"] is True and not create1.done()
+    finally:
+        release.set()
+    assert "result" in await create1
+    assert "result" in await create2
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_contended_locked_retry_keeps_authority_responsive(
+    locked_retry, monkeypatch
+):
+    connection, request = locked_retry
+    retry = connection.dispatch(request)
+    reply = await _ping_during_verification(connection, retry, monkeypatch)
     assert reply["error"]["data"]["reason"] == "storage_unavailable"
 
 
 @pytest.mark.platforms("posix")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["resume", "attach"])
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_contended_seal_check_does_not_block_owner_loop(route_owner, admission_profile, monkeypatch, operation):
+async def test_locked_retry_exhausts_key_lock_timeout(locked_retry, monkeypatch):
     import fcntl
-    import os
-    import threading
-    import time
 
-    owner = route_owner
-    admission_profile()
-    sid = (await owner.rpc("session.create", owner.params(request_id=f"seal-{operation}", fallback="none")))["result"]["session_id"]
-    held, release = threading.Event(), threading.Event()
-    attempted = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    real_flock = fcntl.flock
-
-    def hold_key_lock():
-        fd = os.open(owner.home / 'gateway', os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            real_flock(fd, fcntl.LOCK_EX)
-            held.set()
-            release.wait(4)
-        finally:
-            os.close(fd)
-
-    lock_thread = threading.Thread(target=hold_key_lock)
-    lock_thread.start()
-    assert await asyncio.to_thread(held.wait, 2)
-
-    def pause_verification(fd, flags):
-        if flags & fcntl.LOCK_NB:
-            loop.call_soon_threadsafe(attempted.set)
-            assert release.wait(4)
-        return real_flock(fd, flags)
-
-    monkeypatch.setattr(fcntl, 'flock', pause_verification)
-    connection = AuthorityConnection(owner.authority, object(), dict(user_id='owner', provider='local',
-        profile_id=str(owner.home), instance_id=owner.authority.instance_id, native_bootstrap=True,
-        capabilities=['session:create', 'session:read', 'session:control']))
-    if operation == 'resume':
-        pending = asyncio.create_task(connection.dispatch(
-            dict(id=21, method='session.resume', params={'session_id': sid})))
-    else:
-        from gateway.session_contract import SessionRef
-        pending = asyncio.create_task(owner.authority.attach(
-            connection.actor, SessionRef(str(owner.home), sid)))
-    try:
-        started = time.monotonic()
-        await asyncio.wait_for(attempted.wait(), 2)
-        ping = await asyncio.wait_for(connection.dispatch(dict(id=22, method='ping', params={})), 1)
-        assert time.monotonic() - started < 1
-        assert ping.get('result', {}).get('pong') is True and not pending.done()
-    finally:
-        release.set()
-        lock_thread.join()
-        await connection.close()
-    if operation == 'resume':
-        assert 'result' in await pending
-    else:
-        assert await pending is not None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("route_owner", [False, True], indirect=True)
-async def test_unlocked_create_reservation_does_not_block_owner_loop(route_owner, monkeypatch):
-    import threading
-    import time
-
-    owner = route_owner
-    entered, release, second_stage = threading.Event(), threading.Event(), threading.Event()
-    from gateway import session_local
-    original_stage = session_local.stage_local_session
-    stage_count = 0
-
-    def observe_stage(*args, **kwargs):
-        nonlocal stage_count
-        stage_count += 1
-        if stage_count == 2:
-            second_stage.set()
-        return original_stage(*args, **kwargs)
-
-    monkeypatch.setattr(session_local, 'stage_local_session', observe_stage)
-    bindings = owner.authority.persistence.bindings
-    reserve = bindings.reserve
-    called = threading.Lock()
-    first = True
-
-    def paused_reserve(*args, **kwargs):
-        nonlocal first
-        with called:
-            pause = first
-            first = False
-        if pause:
-            entered.set()
-            assert release.wait(4)
-        return reserve(*args, **kwargs)
-
-    monkeypatch.setattr(bindings, 'reserve', paused_reserve)
-    params = owner.params(request_id='paused-reservation')
-    create1 = asyncio.create_task(owner.remote.dispatch(
-        dict(id=1, method='session.create', params=params)))
-    try:
-        assert await asyncio.to_thread(entered.wait, 2)
-        create2 = asyncio.create_task(owner.remote.dispatch(
-            dict(id=2, method='session.create', params=params)))
-        release_timer = threading.Timer(2, release.set)
-        release_timer.start()
-        started = time.monotonic()
-        await asyncio.sleep(0)  # give the second dispatch one owner-loop turn
-        assert second_stage.wait(1)
-        ping = await asyncio.wait_for(owner.remote.dispatch(dict(id=3, method='ping', params={})), 1)
-        assert time.monotonic() - started < 1
-        assert ping.get('result', {}).get('pong') is True
-    finally:
-        release.set()
-        if 'release_timer' in locals():
-            release_timer.cancel()
-    assert 'result' in await create1
-    assert 'result' in await create2
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.asyncio
-@pytest.mark.parametrize("route_owner", [True], indirect=True)
-async def test_contended_locked_retry_keeps_authority_responsive(route_owner, admission_profile, monkeypatch):
-    import fcntl
-    import os
-    import threading
-    import time
-
-    owner = route_owner
-    admission_profile()
-    params = owner.params(request_id='contention', fallback='none')
-    assert 'result' in await owner.rpc('session.create', params)
-    held, release = threading.Event(), threading.Event()
-    attempted = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    flock = fcntl.flock
-
-    def hold():
-        fd = os.open(owner.home / 'gateway', os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            flock(fd, fcntl.LOCK_EX)
-            held.set()
-            release.wait(4)  # let a regression unwind rather than wedging pytest
-        finally:
-            os.close(fd)
-
-    def observe(fd, operation):
-        loop.call_soon_threadsafe(attempted.set)
-        return flock(fd, operation)
-
-    connection = AuthorityConnection(owner.authority, object(), dict(user_id='owner', provider='local',
-        profile_id=str(owner.home), instance_id=owner.authority.instance_id, native_bootstrap=True,
-        capabilities=['session:create', 'session:read', 'session:control']))
-    thread = threading.Thread(target=hold)
-    thread.start()
-    try:
-        assert await asyncio.to_thread(held.wait, 2)
-        monkeypatch.setattr(fcntl, 'flock', observe)
-        retry = asyncio.create_task(connection.dispatch(dict(id=1, method='session.create', params=params)))
-        await asyncio.wait_for(attempted.wait(), 2)
-        ping = await asyncio.wait_for(connection.dispatch(dict(id=2, method='ping', params={})), 1)
-        assert 'result' in ping and not retry.done()
-        timeout_start = time.monotonic()
-        reply = await retry
-        assert reply['error']['data']['reason'] == 'storage_unavailable'
-        assert time.monotonic() - timeout_start >= 0.20
-    finally:
-        release.set()
-        thread.join()
-        await connection.close()
+    # Exercise the real 250 ms retry loop independently of ping or the test waiter's scheduling.
+    connection, request = locked_retry
+    attempts = Mock(wraps=fcntl.flock)
+    monkeypatch.setattr(fcntl, "flock", attempts)
+    reply = await asyncio.wait_for(connection.dispatch(request), 3)
+    assert attempts.call_count > 1
+    assert reply["error"]["data"]["reason"] == "storage_unavailable"

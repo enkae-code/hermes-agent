@@ -250,18 +250,31 @@ class SessionAuthority:
         self._inventory_cache = collections.OrderedDict()
         self._inventory_inflight = {}
 
+    def _cold_local(self, ref):
+        store = authority_persistence(self)
+        row = store.sessions.get(ref.session_id)
+        if row is None:
+            raise AuthorityRefusal('not_found')
+        marks = store.bindings.binding_marks(ref.session_id)
+        return marks.policy or marks.legacy or str(row.chat_id or '').startswith('local-')
+
+    async def authorize_read(self, actor, ref, *, refresh=False):
+        """Restore a cold local binding, or revalidate a live one before reading its transcript."""
+        from gateway.config import Platform
+        self.admit_actor(actor, ref, 'session:read')
+        live = self.sessions.get(ref.session_id)
+        if (self._cold_local(ref) if live is None else refresh and getattr(live.source, 'platform', None) == Platform.LOCAL):
+            from gateway.session_local_recovery import restore_local_session_async
+            await restore_local_session_async(self, actor, ref)
+        self.authorize(actor, ref, 'session:read')
+
     def authorize(self, actor, ref, capability):
         """Every handler calls this first, so a later ``self.sessions[ref.session_id]`` is
         safe: a deleted/evicted live entry surfaces here as ``not_found``, not as a KeyError
         deeper in the handler."""
         self.admit_actor(actor, ref, capability)
         if ref.session_id not in self.sessions:
-            store = authority_persistence(self)
-            row = store.sessions.get(ref.session_id)
-            if row is None:
-                raise AuthorityRefusal('not_found')
-            marks = store.bindings.binding_marks(ref.session_id)
-            if marks.policy or marks.legacy or str(row.chat_id or '').startswith('local-'):
+            if self._cold_local(ref):
                 from gateway.session_local_recovery import restore_local_session
                 restore_local_session(self, ref.session_id)
             else:
@@ -274,14 +287,17 @@ class SessionAuthority:
         from gateway.session_history_mount import is_history_mount, require_history_access
         if is_history_mount(self.sessions[ref.session_id]):
             require_history_access(self, actor, ref.session_id, capability)
+        self.require_source_owner(actor, self.sessions[ref.session_id].source)
+        from gateway.session_retirement import touch_restored
+        touch_restored(self, ref.session_id)  # a rename or a read brought a retired one back
+
+    @staticmethod
+    def require_source_owner(actor, source):
         from gateway.config import Platform
-        source = self.sessions[ref.session_id].source
         from gateway.owner_identity import same_owner
         if (source is not None and source.platform == Platform.LOCAL
                 and not same_owner(source.user_id, actor.subject) and 'session:operator' not in actor.capabilities):
             raise AuthorityRefusal('permission_denied')
-        from gateway.session_retirement import touch_restored
-        touch_restored(self, ref.session_id)  # a rename or a read brought a retired one back
 
     def admit_actor(self, actor, ref, capability):
         """``authorize``'s checks before it restores anything: serving, profile and capability."""
@@ -396,7 +412,7 @@ class SessionAuthority:
         return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation, state)
 
     async def resolve(self, actor, ref):
-        self.authorize(actor, ref, 'session:read')
+        await self.authorize_read(actor, ref)
         return self._handle(ref)
 
     def unless_deleted(self, ref, read):
@@ -415,21 +431,18 @@ class SessionAuthority:
         (``history == ()``), only the physical ``transcript_target``, so the display-row lineage read is
         skipped; for a viewer that pages the transcript itself (Desktop over REST).
         *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up)."""
-        self.authorize(actor, ref, 'session:read')
+        await self.authorize_read(actor, ref, refresh=True)
         from gateway.session_events import Overtaken
-        from gateway.session_local_recovery import prepare_history, transcript_target
+        from gateway.session_local_recovery import prepare_history
         from gateway.session_onboarding import keep_from_discard
-        # The lineage read stays off the loop; resolving the target restores a local route (on the loop).
         prepared = await prepare_history(self, ref) if history else None
-        if not history:
-            self.unless_deleted(ref, lambda: transcript_target(self, ref))
         # Storage is read in a worker with no lock; the loop then joins under the stream lock, which no
         # holder keeps across storage I/O (``persistence.core.io_guard``), if no durable frame landed
         # during the read (``SessionEvents.read_then_lock``: what the snapshot shows and the frames the
         # viewer gets after it then cover every write exactly once).
         for _ in range(READ_THEN_LOCK_READS):
             # A delete or eviction can land during the awaits: it answers not_found, never a KeyError.
-            self.authorize(actor, ref, 'session:read')
+            await self.authorize_read(actor, ref)
             live = self.sessions[ref.session_id]
             fence = live.event_stream.durable_watermark()
             facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared)
@@ -1464,8 +1477,12 @@ class SessionAuthority:
                 await apply_pending_workspace(self, ref, live)
                 await apply_deferred_pick(self, ref, live)
             if first is not None and live.source.platform == Platform.LOCAL:
-                from gateway.session_local_recovery import restore_local_session
-                restore_local_session(self, ref.session_id)
+                from gateway.session_local_recovery import restore_local_session, restore_local_session_async
+                # Only canonical owners can carry a seal. Keep legacy preclaims in one loop step.
+                if ref.session_id.startswith('local-'):
+                    await restore_local_session_async(self, None, ref)
+                else:
+                    restore_local_session(self, ref.session_id)
                 if first['request_id'].startswith('hosted:'):
                     from gateway.session_hosted_transport import check_remote_hosted_admission
                     if not await asyncio.to_thread(check_remote_hosted_admission, self, ref, first):

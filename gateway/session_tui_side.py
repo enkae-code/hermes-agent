@@ -196,6 +196,17 @@ async def background(connection, ref, params):
     return _spawn(authority, ref, task_id, 'background.complete', body, holder=holder)
 
 
+async def _side_transcript(connection, ref):
+    from gateway.session_local_recovery import stored_transcript_target
+    authority = connection.authority
+    await authority.authorize_read(connection.actor, ref, refresh=True)
+    # The viewer can detach or the owner can begin draining while the receipt is checked.
+    if ref.session_id not in connection.subscriptions:
+        raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
+    authority._require_admission_open()
+    return stored_transcript_target(authority, ref, authority.sessions[ref.session_id])
+
+
 async def btw(connection, ref, params):
     """``/btw <question>``: a side question over a snapshot of the conversation
     (``agent/side_question.py``); the live history, FIFO and prompt cache stay untouched."""
@@ -205,8 +216,7 @@ async def btw(connection, ref, params):
     # resident agent (never ran a turn here, or evicted) answers from its stored transcript.
     agent = authority.agent(ref)
     snapshot = list(getattr(agent, '_session_messages', None) or [])
-    from gateway.session_local_recovery import transcript_target
-    target = None if snapshot else transcript_target(authority, ref)
+    target = None if snapshot else await _side_transcript(connection, ref)
 
     handle = _SideQuestionStop()
 
@@ -264,8 +274,7 @@ async def preview_restart(connection, ref, params):
                                         optional=('cwd', 'context'))
     authority = connection.authority
     cwd, context = (str(params.get(key) or '').strip() for key in ('cwd', 'context'))
-    from gateway.session_local_recovery import transcript_target
-    target = transcript_target(authority, ref)
+    target = await _side_transcript(connection, ref)
     holder = [None]
 
     def progress(text):

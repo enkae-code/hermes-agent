@@ -188,12 +188,12 @@ async def _target(authority, actor):
         target = store.sessions.get(store.lineage.tip(row.session_id))
         if target is None:
             raise AuthorityRefusal('not_found')
-        from gateway.session_local_migration import resolve_local_target
+        from gateway.session_local_migration import resolve_local_target_async
         from gateway.session_route_recovery import handed_off_ref
         # A Bot Chat handed off to a messaging lane stays the bot's chat there: delivery follows it.
         ref = lane = handed_off_ref(authority, target.session_id)
         if ref is None:
-            ref = resolve_local_target(authority, actor, target.session_id)
+            ref = await resolve_local_target_async(authority, actor, target.session_id)
     authority.authorize(actor, ref, 'session:submit')
     live = authority.sessions[ref.session_id]
     entry = authority.runner.session_store.lookup_by_session_key(live.route)

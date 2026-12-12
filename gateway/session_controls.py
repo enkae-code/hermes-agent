@@ -442,6 +442,7 @@ class AuthorityConnection:
                         'code': -32601, 'message': unknown_method_message(method),
                         'data': {'reason': 'unknown_method'}}}
                 else:
+                    await self._prepare_read(method, ref, params)
                     result = await handlers[method](ref, params)
                     if isinstance(result, DeferredReply):  # answered off the serial dispatch
                         check_params_accepted(contract, original_params)
@@ -460,6 +461,20 @@ class AuthorityConnection:
                                  params.get('session_id'), exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_unavailable'}}}
+
+    async def _prepare_read(self, method, ref, params):
+        # These handlers read through synchronous authorization. Do not mount a session for
+        # live-only polls or a command that does not use session-scoped state.
+        if method == 'connectors.operation.status':
+            from gateway.session_connections import _request
+            request, _ = _request(method, params)
+            ref = SessionRef(self.actor.profile_id, request.owner.session_id)
+        elif method not in {'config.get', 'model.options', 'commands.catalog', 'complete.slash',
+                            'slash.exec', 'command.dispatch', 'command.observe', 'session.context_breakdown',
+                            'handoff.state', 'llm.oneshot'}:
+            return
+        if isinstance(ref.session_id, str) and ref.session_id and ref.session_id not in self.authority.sessions:
+            await self.authority.authorize_read(self.actor, ref)
 
     async def a2a_forward(self, ref, params):
         from gateway.session_a2a import forward
@@ -580,7 +595,7 @@ class AuthorityConnection:
             raise AuthorityRefusal('route_lock_disabled')
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
-        from gateway.session_local_title import resolve_titled_session, title_new_session
+        from gateway.session_local_title import resolve_titled_session_async, title_new_session
         from gateway.session_policy import BYPASS_FIELDS
         from gateway.session_runtime_workers import tracked_write
         store = authority_persistence(self.authority)
@@ -597,7 +612,7 @@ class AuthorityConnection:
             sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
             if store.bindings.binding_marks(sid).policy and policy_lock(store.bindings.receipt(sid).policy) is not None:
                 raise AuthorityRefusal('admission_conflict')
-        ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+        ref = title and await resolve_titled_session_async(self.authority, self.actor, title, missing_ok=True)
         if (not ref and title == 'Bot Chat'
                 and not any(params.get(name) is True for name in BYPASS_FIELDS)
                 and staged_creation_follows(self.authority, self.actor, params.get('request_id'))):
@@ -720,8 +735,8 @@ class AuthorityConnection:
             # instead of being re-minted. Never confirms another principal's titles.
             # A deliberately archived Bot Chat is skipped inside sessions.get_by_title /
             # resolve_by_title (#139779); recoverable auto-archives still resolve.
-            from gateway.session_local_title import resolve_titled_session
-            found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
+            from gateway.session_local_title import resolve_titled_session_async
+            found = await resolve_titled_session_async(self.authority, self.actor, params['title'], missing_ok=True)
             if found is None:
                 return {'sessions': [], 'scope': 'stored'}
             store = authority_persistence(self.authority)
@@ -776,10 +791,10 @@ class AuthorityConnection:
             # Bare `-c` / `--resume latest`: the most recent session of that surface family the
             # actor may read (workspace first), resolved by the owner like a title.
             from gateway.session_local_title import resolve_latest_session
-            ref = resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'))
+            ref = await resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'))
         elif 'title' in params:
-            from gateway.session_local_title import resolve_titled_session
-            ref = resolve_titled_session(self.authority, self.actor, params['title'])
+            from gateway.session_local_title import resolve_titled_session_async
+            ref = await resolve_titled_session_async(self.authority, self.actor, params['title'])
         else:
             # The TUI exit hint abbreviates canonical local IDs to ``local-`` plus 16 hex
             # characters. Resolve only that family before authorization so a unique hint reaches
@@ -789,7 +804,7 @@ class AuthorityConnection:
                 resolved_id = authority_persistence(self.authority).sessions.resolve_id(ref.session_id)
                 if resolved_id is not None:
                     ref = SessionRef(ref.profile_id, resolved_id)
-            from gateway.session_local_migration import adopts_client_history, resolve_local_target, resolve_local_target_async
+            from gateway.session_local_migration import adopts_client_history, resolve_local_target_async
             from gateway.session_policy_refresh import refresh_settled
             from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
             # Another viewer's refresh mid-cleanup has committed a policy it has not published yet.
@@ -802,11 +817,13 @@ class AuthorityConnection:
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
                         or adopts_client_history(self.authority, self.actor, row)):
                 tip = store.lineage.tip(ref.session_id)
-                if getattr(self.authority, 'allow_route_lock_create', False):
-                    # A locked receipt's seal check can wait on the key-file lock: verified off the loop.
-                    ref = await resolve_local_target_async(self.authority, self.actor, tip)
-                else:
+                if (row.source in LEGACY_LOCAL_SOURCES and tip == ref.session_id
+                        and not getattr(row, 'session_key', None) and not str(row.chat_id or '').startswith('local-')):
+                    # A pre-authority tip has no binding yet. Its adoption is a write, not a read.
+                    from gateway.session_local_migration import resolve_local_target
                     ref = resolve_local_target(self.authority, self.actor, tip)
+                else:
+                    ref = await resolve_local_target_async(self.authority, self.actor, tip)
             elif row:
                 # A messaging compression continuation attaches to its lineage root, the session
                 # its lane's turns stream to; the reply names that root.
@@ -923,7 +940,7 @@ class AuthorityConnection:
         return result
 
     async def events_since(self, ref, params):
-        self.authority.authorize(self.actor, ref, 'session:read')
+        await self.authority.authorize_read(self.actor, ref)
         sequence = params.get('last_sequence', params.get('last_seen', 0))
         epoch = params.get('replay_epoch')
         if type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str)):

@@ -434,9 +434,10 @@ def present_sections(config):
 
 def validate_create_request_types(params):
     """Reject typed fields before an exact-retry shortcut can compare Python values."""
-    bad_bypass = next((name for name in BYPASS_FIELDS if name in params and type(params[name]) is not bool), None)
-    if bad_bypass:
-        _refuse(bad_bypass, 'must be a boolean')
+    for name in (*BYPASS_FIELDS, 'ignore_rules', 'yolo', 'checkpoints', 'accept_hooks', 'pass_session_id',
+                 'follow_profile_config', 'cwd_explicit', 'verbose'):
+        if name in params and type(params[name]) is not bool:
+            _refuse(name, 'must be a boolean')
 
 
 def frozen_create_request(params):
@@ -648,11 +649,6 @@ def _apply_launch_overrides(params, config):
                         or url.username or url.password or url.query or url.fragment):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')
             config.setdefault('model', {})[key] = value
-    bad_flag = next((flag for flag in ('ignore_rules', 'yolo', 'checkpoints', 'accept_hooks', 'pass_session_id',
-                                      'follow_profile_config', 'cwd_explicit', 'verbose')
-                     if flag in params and type(params[flag]) is not bool), None)
-    if bad_flag:
-        _refuse(bad_flag, 'must be a boolean')
     if 'service_tier' in params:
         # An explicit speed pick (Desktop Fast / Ultrafast / Normal): normal pins normal over a
         # profile tier; an unknown word is refused, never read as normal.

@@ -7,7 +7,6 @@ Compression and reset may later advance the physical target, never FIFO identity
 """
 from dataclasses import asdict, replace
 from datetime import datetime
-from functools import partial
 import json
 import logging
 from pathlib import Path
@@ -77,25 +76,12 @@ def resolve_local_target(authority, actor, sid):
 
 
 async def resolve_local_target_async(authority, actor, sid):
-    """``resolve_local_target`` with a bound receipt's seal verified off the owner loop; the owner loop
-    publishes it once admission and the epoch still hold, then completes the read authorization."""
+    """Resolve physical history IDs and verify bound receipts off the owner loop."""
     ref, bound = _local_target(authority, actor, sid)
-    if not bound:
-        return ref
-    if ref.session_id in authority.sessions:
+    if bound:
+        from gateway.session_local_recovery import restore_local_session_async
+        ref = await restore_local_session_async(authority, actor, ref)
         authority.authorize(actor, ref, 'session:read')
-    else:
-        authority.admit_actor(actor, ref, 'session:read')  # authorize would restore on the loop
-    from gateway.session_local_recovery import prepare_local_session, publish_local_session
-    from gateway.session_runtime_workers import tracked_write
-    epoch = authority.epoch
-    # Tracked like create's: a compression catch-up can write, and retirement joins it.
-    prepared = await tracked_write(authority, partial(prepare_local_session, authority, ref.session_id))
-    authority._require_admission_open()
-    if authority.epoch != epoch:
-        raise AuthorityRefusal('stale_epoch')
-    ref = publish_local_session(authority, ref.session_id, prepared)
-    authority.authorize(actor, ref, 'session:read')
     return ref
 
 

@@ -420,9 +420,24 @@ def _locked_policy(authority, actor, sid, params, *, client_local, private_secre
     return replace(policy, route_lock_json=seal_route(store, identity, model, runtime))
 
 
-def _alias_request(params):
+def _provider_intent(params):
     provider = params.get('provider')
-    return dict(params, provider=provider.strip()) if isinstance(provider, str) else params
+    if provider is not None and not isinstance(provider, str):
+        raise AuthorityRefusal('invalid_params', field='provider')
+    return (provider or '').strip() or None
+
+
+def _alias_request(request_json, sent, *, legacy):
+    """Keep the expanded route for launch, but compare overlapping creates by the client's picks."""
+    request = json.loads(request_json)
+    request['model_requested'] = sent['model']
+    if 'provider' in request:
+        request['provider'] = request['provider'].strip()
+    if not legacy:
+        request['provider_requested'] = _provider_intent(sent)
+    request['route_derived'] = [key for key in ('base_url', 'provider') if key in request
+                                and (key not in sent or (key == 'provider' and not legacy))]
+    return json.dumps(request, sort_keys=True)
 
 
 def _retry_request(saved, params, trusted_policy):
@@ -438,14 +453,17 @@ def _retry_request(saved, params, trusted_policy):
     validate_create_request_types(params)  # Python equality would match `false` to a retried `0`
     request = json.loads(saved['request_json'])
     if 'model_requested' in request and 'route_derived' in request:
-        if 'provider' in params and not str(params['provider'] or '').strip():
-            # Launch reads a null or blank provider as no override, so the receipt holds the route's
-            # provider without naming it derived: compare the resolved request, as before the fast path.
-            return None
-        params = _alias_request(params)
         request['model'] = request.pop('model_requested')
         for name in request.pop('route_derived'):
             request.pop(name, None)
+        if 'provider_requested' in request:
+            request['provider'] = request.pop('provider_requested')
+            params = dict(params, provider=_provider_intent(params))
+        elif 'provider' in params:
+            # Old receipts cannot distinguish a blank override from the resolved provider.
+            if not (provider := _provider_intent(params)):
+                return None
+            params = dict(params, provider=provider)
         saved = dict(saved, request_json=json.dumps(request, sort_keys=True))
     elif params.get('model') and ('model_requested' in request or
             any(k in request and k not in params for k in ('provider', 'base_url'))):
@@ -547,7 +565,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
     else:
         from gateway.session_local_route import entry_default_model, resolve_launch_route
-        raw_model, sent = params.get('model'), params
+        sent = params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
             params = resolve_launch_route(params, config)
@@ -555,14 +573,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
                               client_local=client_local)
         if params is not sent:  # resolved, even to a model of the alias's own name
-            # Owner-stamped provenance (not create fields): a remote client cannot re-resolve the typed
-            # `-m` alias against its own home, so resume and an exact retry compare a repeat against the
-            # name, and ``route_derived`` names the fields the route (not the client) filled.
-            import json
-            derived = sorted(key for key in ('provider', 'base_url') if key in params and key not in sent)
-            policy = replace(policy, request_json=json.dumps(
-                {**_alias_request(json.loads(policy.request_json)), 'model_requested': raw_model, 'route_derived': derived},
-                sort_keys=True))
+            policy = replace(policy, request_json=_alias_request(policy.request_json, sent, legacy=saved is not None))
         marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL

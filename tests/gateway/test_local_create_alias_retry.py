@@ -168,11 +168,53 @@ async def test_alias_retry_preserves_empty_provider_intent(owner, provider, mode
 
 
 @pytest.mark.asyncio
-async def test_alias_retry_validates_request_types_before_matching(owner):
+@pytest.mark.parametrize('flag', ['safe_mode', 'ignore_user_config', 'ignore_rules', 'yolo', 'checkpoints',
+                                  'accept_hooks', 'pass_session_id', 'follow_profile_config', 'cwd_explicit', 'verbose'])
+@pytest.mark.parametrize('value', [False, True])
+async def test_alias_retry_validates_request_types_before_matching(owner, flag, value):
     home, authority, connection = owner
-    params = _params(home, model='plain-model', safe_mode=False)
+    params = _params(home, model='plain-model', **{flag: value})
     _create(authority, connection, params)
-    assert _refusal(_create, authority, connection, dict(params, safe_mode=0)) == 'invalid_params'
+    assert _refusal(_create, authority, connection, dict(params, **{flag: int(value)})) == 'invalid_params'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('provider', [None, '  '])
+async def test_alias_retry_after_removal_keeps_no_override(owner, provider):
+    home, authority, connection = owner
+    params = _params(home, model='alias-key', provider=provider)
+    ref = _create(authority, connection, params)
+    saved = _policy(authority, ref)
+    (home / 'config.yaml').write_text(CONFIG.partition('model_aliases:')[0])
+    assert _create(authority, connection, params) == ref
+    assert _create(authority, connection, _params(home, model='alias-key')) == ref
+    assert _policy(authority, ref) == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('order', ['sequential', 'overlap'])
+@pytest.mark.parametrize('first, second', [(None, 'custom'), (' custom ', None)])
+async def test_alias_retry_refuses_changed_provider_intent(owner, order, first, second):
+    home, authority, connection = owner
+    original = _params(home, model='same-name', provider=first)
+    changed = dict(original, provider=second)
+    if order == 'sequential':
+        _create(authority, connection, original)
+        assert _refusal(_create, authority, connection, changed) == 'invalid_params'
+    else:
+        winner = _stage(authority, connection, original)
+        loser = _stage(authority, connection, changed)
+        _commit(authority, winner)
+        assert _refusal(_commit, authority, loser) == 'invalid_params'
+
+
+@pytest.mark.asyncio
+async def test_overlapping_alias_retry_normalizes_no_override(owner):
+    home, authority, connection = owner
+    params = _params(home, model='same-name')
+    winner = _stage(authority, connection, params)
+    retry = _stage(authority, connection, dict(params, provider='  '))
+    assert _commit(authority, winner) == _commit(authority, retry)
 
 
 @pytest.mark.asyncio
@@ -211,6 +253,7 @@ async def test_a_receipt_committed_before_this_change_still_takes_its_exact_retr
         key = policy_key(ref.session_id)
         receipt = json.loads(conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()[0])
         request = json.loads(receipt['policy']['request_json'])
+        request.pop('provider_requested', None)
         old_shape(request)
         receipt['policy']['request_json'] = json.dumps(request, sort_keys=True)
         conn.execute('UPDATE state_meta SET value=? WHERE key=?', (json.dumps(receipt), key))

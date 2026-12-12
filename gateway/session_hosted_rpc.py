@@ -75,6 +75,8 @@ class HostedRoomAuthorityRPC:
             raise AuthorityRefusal('invalid_params')
         if self.authorizer(operation, task, generation) is not True:
             raise AuthorityRefusal('permission_denied')
+        if operation not in {'create', 'resolve_exact'} and self.ref.session_id not in self.authority.sessions:
+            await self.authority.authorize_read(self.principal, self.ref)
         return await getattr(self, '_' + operation)(params)
 
     async def _resolve_exact(self, params):
@@ -207,14 +209,17 @@ class HostedRoomAuthorityRPC:
                 self._terminal(row, task, generation)
 
     async def _history(self, params):
-        from gateway.session_local_recovery import local_history, prepare_history
+        from gateway.session_local_recovery import local_history, prepare_history, stored_transcript_target
         # Authorize (restoring a cold room session) before the read names its live entry, and again after
         # the await (``_rows``): a delete in between answers not_found, never a KeyError.
-        self.authority.authorize(self.principal, self.ref, 'session:read')
+        await self.authority.authorize_read(self.principal, self.ref, refresh=True)
         prepared = await prepare_history(self.authority, self.ref)
+        await self.authority.authorize_read(self.principal, self.ref)
         rows = self._rows()
+        live = self.authority.sessions[self.ref.session_id]
+        target = self.authority.unless_deleted(self.ref, lambda: stored_transcript_target(self.authority, self.ref, live))
         history = self.authority.unless_deleted(
-            self.ref, lambda: list(local_history(self.authority, self.ref, prepared)))
+            self.ref, lambda: list(local_history(self.authority, self.ref, prepared, target=target)))
         for row, task, generation in rows:
             if row['status'] == 'terminal':
                 receipt = self._terminal(row, task, generation)
