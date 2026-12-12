@@ -317,7 +317,7 @@ def _parse_env_value(raw_value: str) -> str:
 # re-parse the whole file.
 #
 # FRESHNESS: every call still OPENS and READS the file (a few hundred bytes) and keys on its exact
-# bytes; only the decode + parse is skipped. A stat identity is not enough: a kernel that stamps
+# bytes; only the parse is skipped. A stat identity is not enough: a kernel that stamps
 # mtime/ctime from the coarse (jiffy) clock leaves (mtime, size, inode, ctime) unchanged across an
 # in-place same-size rewrite inside one tick, and ``/reload`` then served the old value (CI run
 # 39146191939). The open keeps close-to-open revalidation on NFS, and a vanished/unreadable file
@@ -338,6 +338,16 @@ def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
             _ENV_FILE_CACHE.pop(str(env_path), None)
 
 
+class EnvFileValues(dict[str, str]):
+    """``load_env_file``'s values, and in ``text`` the decoded bytes that one read parsed them from ("" when the file
+    was not read). A reader that expands a template expands this snapshot: a second read can fail or see a rotated file,
+    and the shared memo can hold another thread's older bytes."""
+
+    def __init__(self, values: Optional[Mapping[str, str]] = None, text: str = "") -> None:
+        super().__init__(values or {})
+        self.text = text
+
+
 def _decode_env_bytes(raw: bytes) -> str:
     """BOM stripped; invalid UTF-8 falls back to latin-1 exactly as
     ``env_loader._load_dotenv_with_fallback`` installs it into ``os.environ``."""
@@ -355,7 +365,7 @@ def _parse_env_text(text: str) -> dict[str, str]:
     return {name: value for name, value in parse_dotenv_text(text) if value is not None}
 
 
-def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[str, str]:
+def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> EnvFileValues:
     """THE ``.env`` tokenizer: every reader (profile scope, ``hermes_cli.config.load_env``, the dashboard
     scrub, skill secret capture, managed .env, setup prompts) parses through here so no two boundaries
     disagree on which keys/values a file defines. Dict only — never touches ``os.environ``. The text is
@@ -373,26 +383,27 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
 
     Memoised per path on the file's exact bytes (see the cache comment above). Always
     returns a fresh dict: callers mutate what they get back (``build_profile_secret_scope`` layers
-    external secrets over it).
+    external secrets over it). Its ``text`` is what this call read (:class:`EnvFileValues`).
     """
     key = str(env_path)
     from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
     if not for_overwrite_check and home_runs_elsewhere(Path(env_path).parent):
-        return {}
+        return EnvFileValues()
     try:
         with open(env_path, "rb") as handle:
             raw = handle.read()
     except OSError:
         # Gone or unreadable: drop any entry so a stale map cannot outlive the file.
         invalidate_env_file_cache(env_path)
-        return {}
+        return EnvFileValues()
 
+    text = _decode_env_bytes(raw)
     with _ENV_FILE_CACHE_LOCK:
         cached = _ENV_FILE_CACHE.get(key)
         if cached is not None and cached[0] == raw:
             _ENV_FILE_CACHE.move_to_end(key)
-            return dict(cached[1])
-    secrets = _parse_env_text(_decode_env_bytes(raw))
+            return EnvFileValues(cached[1], text)
+    secrets = EnvFileValues(_parse_env_text(text), text)
     with _ENV_FILE_CACHE_LOCK:
         _ENV_FILE_CACHE[key] = (raw, dict(secrets))
         _ENV_FILE_CACHE.move_to_end(key)
@@ -413,14 +424,14 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
     own profile's ``.env`` templates resolve against (None: ``resolve_profile_dotenv``'s default), its dotenv output
     already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
     as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
-    secrets = load_env_file(Path(hermes_home) / ".env")
+    env_file = load_env_file(Path(hermes_home) / ".env")
     # Launch-only keys are never profile secrets (#135200): get_secret consults
     # _is_global_env first, but direct scope.get readers (e.g. platform_gate_env
     # under multiplexing) do not — a planted .env entry would otherwise survive
     # into the mapping as a readable value. The external/managed paths below
     # already drop them via _is_global_env; this is the one entry that doesn't.
     from hermes_constants import is_launch_only_env_key
-    secrets = {k: v for k, v in secrets.items() if not is_launch_only_env_key(k)}
+    secrets = {k: v for k, v in env_file.items() if not is_launch_only_env_key(k)}
     dotenv = dict(secrets)
     try:
         from hermes_cli.env_loader import get_secret_source_values
@@ -446,8 +457,8 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
 
     managed = {k: v for k, v in load_managed_env().items() if not _is_global_env(k)}
     secrets.update(managed)
-    _expand_dotenv_templates(secrets, hermes_home, {**dotenv, **managed}, process_home=process_home,
-                             template_env=template_env)
+    _expand_dotenv_templates(secrets, hermes_home, {**dotenv, **managed}, own_text=env_file.text,
+                             process_home=process_home, template_env=template_env)
     return secrets
 
 
@@ -457,7 +468,7 @@ def _owns(hermes_home: Path, process_home: Optional[bool]) -> bool:
     return _is_process_home(hermes_home) if process_home is None else process_home
 
 
-def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *,
+def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *, own_text: str,
                              process_home: Optional[bool], template_env: Optional[dict[str, str]]) -> None:
     """Resolve ``${VAR}`` / ``${VAR:-default}`` in values that came from the dotenv layers, with
     ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
@@ -466,11 +477,13 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
 
     Another profile's references resolve against process-global vars only: the launch process's
     shell exports and external secrets are the launch profile's, and ``${OPENAI_API_KEY:-default}``
-    in a satellite must take its default, never the gateway's key."""
+    in a satellite must take its default, never the gateway's key. *own_text* is the home's ``.env`` as the
+    scope read it (``EnvFileValues.text``), so the expansion cannot see other bytes than the values did."""
     templated = {k: v for k, v in raw.items() if "${" in v and secrets.get(k) == v}
     if not templated:
         return
-    resolved = resolve_profile_dotenv(hermes_home, process_home=process_home, template_env=template_env)
+    resolved = resolve_profile_dotenv(hermes_home, process_home=process_home, template_env=template_env,
+                                      own_text=own_text)
     secrets.update((k, resolved[k]) for k in templated if k in resolved)
 
 
@@ -494,14 +507,6 @@ def resolve_profile_dotenv(hermes_home: Path, *, process_home: Optional[bool], t
     pinned = _is_global_env if owned and template_env is not None else None
     return resolve_home_dotenv(Path(hermes_home), include_managed=include_managed, lookup_env=lookup,
                                live_names=pinned, own_text=own_text)
-
-
-def env_file_text(env_path: Path) -> Optional[str]:
-    """The text behind ``load_env_file``'s last read of *env_path* (None when none is memoised), so a reader that took
-    a value from that read expands it from the same snapshot instead of reading the file a second time."""
-    with _ENV_FILE_CACHE_LOCK:
-        cached = _ENV_FILE_CACHE.get(str(env_path))
-    return None if cached is None else _decode_env_bytes(cached[0])
 
 
 def _is_process_home(hermes_home: Path) -> bool:

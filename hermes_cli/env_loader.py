@@ -610,17 +610,16 @@ def resolve_home_dotenv(home: Path, *, include_managed: bool = True, lookup_env:
     return out
 
 
-def expand_home_template(key: str) -> str:
+def expand_home_template(key: str, text: str) -> str:
     """*key*'s ``${VAR}`` template in the current home's own ``.env`` (the managed layer is not consulted, as for a
-    literal), expanded as the home's secret scope expands it (``resolve_profile_dotenv``), from the text the caller's
-    ``load_env()`` just read: one snapshot, so a failed second read cannot blank a credential still on disk."""
-    from agent.secret_scope import env_file_text, resolve_profile_dotenv
+    literal), expanded as the home's secret scope expands it (``resolve_profile_dotenv``), from *text*, the
+    ``EnvFileValues.text`` of the caller's ``load_env()``: one snapshot, so neither a failed second read nor another
+    thread's older bytes can replace the credential the caller read."""
+    from agent.secret_scope import resolve_profile_dotenv
     from hermes_constants import get_hermes_home
 
-    home = get_hermes_home()
-    # ponytail: a concurrent reader may swap the memo first (a newer snapshot) or drop it (then this reads the file).
-    return resolve_profile_dotenv(home, process_home=None, template_env=None, include_managed=False,
-                                  own_text=env_file_text(home / ".env")).get(key, "")
+    return resolve_profile_dotenv(get_hermes_home(), process_home=None, template_env=None, include_managed=False,
+                                  own_text=text).get(key, "")
 
 
 def _release_bridge_claim(name: str) -> None:

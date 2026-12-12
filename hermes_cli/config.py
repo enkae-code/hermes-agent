@@ -25,7 +25,7 @@ import tempfile
 import threading
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Dict, Any, Literal, Optional, List, Tuple, Set
+from typing import TYPE_CHECKING, Dict, Any, Literal, Optional, List, Tuple, Set
 
 import hermes_yaml as yaml
 
@@ -56,6 +56,9 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, FailedConfigRead, _backups_dir_display,
     _refuse_failed_read, _refuse_overwrite, _warn_config_parse_failure, _yaml_error_details,
     _yaml_error_location)
+
+if TYPE_CHECKING:
+    from agent.secret_scope import EnvFileValues
 
 logger = logging.getLogger(__name__)
 
@@ -2299,15 +2302,16 @@ def save_config(
     record_config_saved(_raw_for_paths, current_normalized)
 
 
-def load_env() -> dict[str, str]:
+def load_env() -> "EnvFileValues":
     """Load ~/.hermes/.env as a dict. Memoised inside ``load_env_file`` (``get_env_value()`` runs
     hundreds of times per interactive menu render). Each assignment's value is opaque data for
     boundary discovery."""
+    from agent.secret_scope import EnvFileValues, load_env_file  # the one .env tokenizer; also installs profile scopes
+
     # A frozen-policy worker never opens the profile's files; its secrets arrive
     # through the owner-installed scope, so the .env layer is empty here.
     if _worker_config_snapshot() is not None:
-        return {}
-    from agent.secret_scope import load_env_file  # the one .env tokenizer; also installs profile scopes
+        return EnvFileValues()
 
     env = load_env_file(get_env_path())
     _note_policy("note_env_policy", env.get("HERMES_REDACT_SECRETS"))
@@ -2695,13 +2699,14 @@ def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
     An unresolved ``op://`` reference in .env yields to the active secret scope. Templates are
     expanded from the current file with the loader's resolver. Same carve-out as
     ``agent.credential_pool.get_env_prefer_dotenv``."""
-    raw = load_env().get(key) or ""
+    env = load_env()
+    raw = env.get(key) or ""
     if str(raw).lstrip().startswith("op://"):
         scoped = _scoped_environ_get(key)
         if scoped:
             return scoped
     from hermes_cli.env_loader import expand_home_template
-    return expand_home_template(key) if "${" in str(raw) else raw or _scoped_environ_get(key)
+    return expand_home_template(key, env.text) if "${" in str(raw) else raw or _scoped_environ_get(key)
 
 
 # ---- Config display ----
