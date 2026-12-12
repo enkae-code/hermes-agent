@@ -2595,10 +2595,12 @@ def get_env_prefer_dotenv(key: str) -> str:
     env_file = load_env()
     raw = env_file.get(key, "").strip()
     scoped_value = (_get_secret(key, "") or "").strip()
+    if templated := "${" in raw:
+        from hermes_cli.env_loader import expand_home_template
+        raw = expand_home_template(key, env_file.text).strip()
     if raw.startswith("op://") and scoped_value:
         return scoped_value
-    from hermes_cli.env_loader import expand_home_template
-    return expand_home_template(key, env_file.text).strip() if "${" in raw else raw or scoped_value
+    return raw if templated else raw or scoped_value
 
 
 # Providers already warned about env-key -> pool ingestion, once per process

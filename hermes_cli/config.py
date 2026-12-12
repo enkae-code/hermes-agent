@@ -2696,12 +2696,12 @@ def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
     from the current file. Same carve-out as ``agent.credential_pool.get_env_prefer_dotenv``."""
     env = load_env()
     raw = env.get(key) or ""
-    if str(raw).lstrip().startswith("op://"):
-        scoped = _scoped_environ_get(key)
-        if scoped:
-            return scoped
-    from hermes_cli.env_loader import expand_home_template
-    return expand_home_template(key, env.text) if "${" in str(raw) else raw or _scoped_environ_get(key)
+    if templated := "${" in str(raw):
+        from hermes_cli.env_loader import expand_home_template
+        raw = expand_home_template(key, env.text)
+    if str(raw).lstrip().startswith("op://") and (scoped := _scoped_environ_get(key)):
+        return scoped
+    return raw if templated else raw or _scoped_environ_get(key)
 
 
 # ---- Config display ----

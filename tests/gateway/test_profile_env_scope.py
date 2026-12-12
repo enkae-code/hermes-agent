@@ -433,3 +433,35 @@ def test_literal_dotenv_credentials_beat_stale_process_values(tmp_path, monkeypa
             assert (
                 get_env_prefer_dotenv("OPENROUTER_API_KEY") == "fixture-primary-literal"
             )
+
+
+@pytest.mark.parametrize("reader", ["config", "pool"])
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        pytest.param("op://vault/item/field", "fixture-resolved", id="op"),
+        pytest.param("", "", id="empty"),
+    ],
+)
+def test_only_an_expanded_op_reference_yields_to_the_peer_scope(
+    tmp_path, monkeypatch, reader, ref, expected
+):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from agent.secret_scope import get_secret
+    from gateway.session_local import profile_env_scope
+    from hermes_cli import env_loader
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from hermes_constants import hermes_home_key
+
+    read = {"config": get_env_value_prefer_dotenv, "pool": get_env_prefer_dotenv}[reader]
+    primary = _home(tmp_path, "primary")
+    peer = _templated_home(tmp_path, "peer", f"REF={ref}\nOPENROUTER_API_KEY=${{REF}}")
+    monkeypatch.setenv("HERMES_HOME", str(primary))
+    monkeypatch.setitem(
+        env_loader._SECRET_SOURCE_VALUES_BY_HOME,
+        hermes_home_key(peer),
+        {"OPENROUTER_API_KEY": "fixture-resolved"},
+    )
+    with _empty_secret_scope(monkeypatch), profile_env_scope(peer):
+        assert get_secret("OPENROUTER_API_KEY") == "fixture-resolved"
+        assert read("OPENROUTER_API_KEY") == expected
