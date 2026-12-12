@@ -234,6 +234,12 @@ _IMPORT_WAIT_SECONDS = 10.0
 _completed: dict[str, tuple[object, object]] = {}
 
 
+def imports_in_flight() -> bool:
+    """A scan can time out and record current stamps before an import publishes."""
+    with _in_flight_lock:
+        return bool(_in_flight)
+
+
 def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, module_name: str,
                         fingerprint: str, live: tuple[str, str] | None) -> None:
     import providers as P

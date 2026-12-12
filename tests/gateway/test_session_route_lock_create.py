@@ -300,6 +300,8 @@ _KEY = "sk-or-v1-" + "x" * 32
 
 @pytest.fixture
 def admission_profile(route_owner, monkeypatch):
+    import providers
+    from gateway.session_local import profile_env_scope
     from hermes_cli import config, left_core_migration, runtime_provider as rp
 
     for name in (
@@ -349,6 +351,9 @@ def admission_profile(route_owner, monkeypatch):
         (home / ".env").write_text(
             "".join(f"{k}={v}\n" for k, v in values.items() if v is not None)
         )
+        # Normal provider discovery must precede admission for each disposable owner.
+        with profile_env_scope(home):
+            providers.list_providers()
         reads.reset_mock()
         return reads
 
@@ -1509,3 +1514,32 @@ async def test_locked_create_requires_literal_key(
     if raw:
         # Reject references before the dotenv-first reader can substitute a scoped value.
         assert "OPENROUTER_API_KEY" not in names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+async def test_locked_create_refuses_import_in_flight(
+    route_owner, admission_profile, monkeypatch
+):
+    import threading
+
+    import providers
+    from providers import plugin_reload
+
+    reads = admission_profile()
+    layer, home, _ = providers._bound_home_layer()
+    assert home is not None and home == route_owner.home
+    assert layer.stamp_checked_at is not None
+    assert layer.stamps == providers._plugin_dir_stamps(home)
+    monkeypatch.setattr(
+        providers, "_scan_home_layer", lambda *a, **k: pytest.fail("home discovery")
+    )
+    # A timed-out waiter can record current stamps before the importer publishes.
+    with plugin_reload._in_flight_lock:
+        plugin_reload._in_flight["fixture"] = (threading.Event(), threading.get_ident())
+    try:
+        await _check_admission(route_owner, "route_lock_unsupported")
+        assert "OPENROUTER_API_KEY" not in [c.args[0] for c in reads.call_args_list]
+    finally:
+        with plugin_reload._in_flight_lock:
+            del plugin_reload._in_flight["fixture"]

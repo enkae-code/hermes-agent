@@ -1324,15 +1324,19 @@ def static_openrouter_model(config: dict) -> str:
 
 
 def _static_bundled_provider(requested: str) -> bool:
-    from hermes_constants import get_hermes_home
-    from providers import _BUNDLED, _REGISTRY, _home_layer, _plugin_dir_stamps
+    import providers
+    from providers.plugin_reload import imports_in_flight
 
-    # Bypass the lookup TTL, then refuse if a plugin directory changed during the scan.
-    layer = _home_layer(force_stamp_check=True)
-    if layer.stamps != _plugin_dir_stamps(get_hermes_home()):
+    # Admission must not run plugin code to complete a cold or stale registry.
+    if not providers._discovered or providers._discovery_active():
         return False
-    profiles = {**_REGISTRY, **layer.registry}
-    bundled = _BUNDLED.get(requested)
+    layer, home, _ = providers._bound_home_layer()
+    if home is None or layer.stamp_checked_at is None or not layer.stamps:
+        return False
+    if layer.stamps != providers._plugin_dir_stamps(home) or imports_in_flight():
+        return False
+    profiles = {**providers._REGISTRY, **layer.registry}
+    bundled = providers._BUNDLED.get(requested)
     return (bundled is not None and profiles.get(requested) is bundled
             and not any(requested in p.aliases and p.name != requested for p in profiles.values()))
 

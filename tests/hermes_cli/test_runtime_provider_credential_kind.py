@@ -131,6 +131,9 @@ def test_openrouter_provenance_tracks_the_winning_candidate(runtime_home, monkey
 
 @pytest.fixture
 def static_route(runtime_home, monkeypatch):
+    import providers
+
+    providers.list_providers()
     model = {"provider": "openrouter", "default": "vendor/model"}
     monkeypatch.setenv("OPENROUTER_BASE_URL", rp.OPENROUTER_BASE_URL)
     monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
@@ -141,30 +144,52 @@ def static_route(runtime_home, monkeypatch):
         )
 
 
-@pytest.mark.parametrize("name", ["openrouter", "unrelated", "changed-during-scan"])
-def test_static_refreshes_cold_home(static_route, runtime_home, monkeypatch, name):
+@pytest.mark.parametrize(
+    "state", ["cold", "unchecked", "unsettled", "stale", "undiscovered", "discovering"]
+)
+def test_static_requires_completed_layer(
+    static_route, runtime_home, monkeypatch, state
+):
     import os
 
     import providers
-    from tests.providers.test_installed_plugin_discovery import _write_plugin
 
-    _, home, key = providers._bound_home_layer()
-    assert home == runtime_home
-    monkeypatch.delitem(providers._HOME_LAYERS, key)
-    plugin = home / "plugins" / "model-providers" / "fixture"
-    _write_plugin(plugin, name=name, manifest=None)
-    if name == "changed-during-scan":
-        with (plugin / "__init__.py").open("a") as module:
-            module.write(f"\nimport os\nos.utime({str(plugin.parent)!r}, (200, 200))\n")
-    # Settle the stamps outside the filesystem tick without sleeping.
-    for directory in (plugin.parent, home / "plugins"):
-        os.utime(directory, (100, 100))
-    if name == "unrelated":
-        assert static_route()["credential_kind"] == "api_key"
-    else:
-        with pytest.raises(ValueError, match="^route_lock_unsupported$"):
-            static_route()
-        assert name in providers._bound_home_layer()[0].registry
+    plugins = runtime_home / "plugins"
+    plugins.mkdir(exist_ok=True)
+    os.utime(plugins, (100, 100))
+    providers.refresh_bound_home()
+    layer, home, key = providers._bound_home_layer()
+    assert home is not None and home == runtime_home
+    assert layer.stamp_checked_at is not None
+    assert layer.stamps == providers._plugin_dir_stamps(home)
+    monkeypatch.setattr(
+        providers, "_scan_home_layer", lambda *a, **k: pytest.fail("home discovery")
+    )
+    monkeypatch.setattr(
+        providers, "_discover_providers", lambda: pytest.fail("process discovery")
+    )
+    assert static_route()["credential_kind"] == "api_key"
+
+    invalidate = {
+        "cold": lambda: monkeypatch.delitem(providers._HOME_LAYERS, key),
+        "unchecked": lambda: monkeypatch.setattr(layer, "stamp_checked_at", None),
+        "unsettled": lambda: monkeypatch.setattr(layer, "stamps", ()),
+        "stale": lambda: os.utime(plugins, (200, 200)),
+        "undiscovered": lambda: monkeypatch.setattr(providers, "_discovered", False),
+        "discovering": lambda: monkeypatch.setattr(providers, "_discovering", True),
+    }
+    invalidate[state]()
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+
+
+def test_static_refuses_process_env_only_key(static_route, runtime_home, monkeypatch):
+    (runtime_home / ".env").write_text("")
+    key = "sk-or-" + "Ab_9-xyZ" * 4
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    assert rp.resolve_runtime_provider(requested="openrouter")["api_key"] == key
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
 
 
 def test_static_requires_current_bundle(static_route, monkeypatch):
@@ -199,7 +224,6 @@ def test_static_registered_alias(static_route, monkeypatch):
     layer = providers._bound_home_layer()[0]
     monkeypatch.setattr(layer, "registry", dict(layer.registry))
     monkeypatch.setattr(layer, "aliases", dict(layer.aliases))
-    monkeypatch.setattr(providers, "_discovered", False)
     monkeypatch.setattr(
         providers, "_discover_providers", lambda: pytest.fail("discovery")
     )
