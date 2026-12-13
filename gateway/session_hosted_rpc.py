@@ -73,21 +73,27 @@ class HostedRoomAuthorityRPC:
         if operation == 'submit' and (not isinstance(task, HostedTaskIdentity)
                 or task.room_id != self.room_id or type(generation) is not int or generation < 1):
             raise AuthorityRefusal('invalid_params')
-        if self.authorizer(operation, task, generation) is not True:
-            raise AuthorityRefusal('permission_denied')
+        self._require_room(operation, params)
         if operation not in {'create', 'resolve_exact'} and self.ref.session_id not in self.authority.sessions:
             await self.authority.authorize_read(self.principal, self.ref)
+            self._require_room(operation, params)
         return await getattr(self, '_' + operation)(params)
+
+    def _require_room(self, operation, params):
+        # Session ownership survives a disband; room membership must still hold after awaits.
+        task, generation = params.get("task"), params.get("execution_generation")
+        if self.authorizer(operation, task, generation) is not True:
+            raise AuthorityRefusal("permission_denied")
 
     async def _resolve_exact(self, params):
         if authority_persistence(self.authority).sessions.get(self.ref.session_id) is None:
             return None
-        return await self._resume(params)
+        return await self._resume(params, operation="resolve_exact")
 
     async def _create(self, params):
         store = authority_persistence(self.authority)
         if store.sessions.get(self.ref.session_id) is not None:
-            return await self._resume(params)
+            return await self._resume(params, operation="create")
         from gateway.run import _load_gateway_config, _resolve_gateway_model
         from gateway.session_policy import build_policy
         from gateway.session_local import commit_local_session, stage_local_session
@@ -112,14 +118,17 @@ class HostedRoomAuthorityRPC:
         if isinstance(staged, dict):
             await tracked_write(self.authority, partial(
                 commit_local_session, store, epoch=self.authority.epoch, receipt=staged))
+            self._require_room("create", params)
             restore_local_session(self.authority, staged['session_id'])
         await tracked_write(self.authority, partial(
             store.hosted_rooms.label_room_session, epoch=self.authority.epoch, session_id=self.ref.session_id,
             title=f'Group: {self.room_id}'))
-        return await self._resume(params)
+        self._require_room("create", params)
+        return await self._resume(params, operation="create")
 
-    async def _resume(self, params):
+    async def _resume(self, params, *, operation="resume"):
         await self.authority.resolve(self.principal, self.ref)
+        self._require_room(operation, params)
         return {'session_id': self.ref.session_id, 'title': f'Group: {self.room_id}'}
 
     def _rows(self):
@@ -178,9 +187,11 @@ class HostedRoomAuthorityRPC:
         with capture_lease():
             payload = await asyncio.to_thread(prepare_before_submit, partial(
                 submission_payload, self, params['prompt'], params.get('attachments')))
+            self._require_room("submit", params)
             hosted = self.hosted_guard(task, generation) if self.hosted_guard is not None else None
             receipt = await self.authority.submit(self.principal, Submission(
                 request_id, self.ref, payload, 'queue'), hosted=hosted)
+        self._require_room("submit", params)
         self.callbacks[receipt.admission_id] = params['on_terminal']
         if receipt.status in {'queued', 'started'}:
             waiter = self.authority.waiters.get(receipt.admission_id)
@@ -213,8 +224,10 @@ class HostedRoomAuthorityRPC:
         # Authorize (restoring a cold room session) before the read names its live entry, and again after
         # the await (``_rows``): a delete in between answers not_found, never a KeyError.
         await self.authority.authorize_read(self.principal, self.ref, refresh=True)
+        self._require_room("history", params)
         prepared = await prepare_history(self.authority, self.ref)
         await self.authority.authorize_read(self.principal, self.ref)
+        self._require_room("history", params)
         rows = self._rows()
         live = self.authority.sessions[self.ref.session_id]
         target = self.authority.unless_deleted(self.ref, lambda: stored_transcript_target(self.authority, self.ref, live))
@@ -267,6 +280,7 @@ class HostedRoomAuthorityRPC:
             # The member's current tool and last frame, for the room's "scout · terminal · 7s".
             result.update(live.event_stream.progress_for(current[0]['generation']))
         snapshot = await self.authority.attach(self.principal, self.ref, history=False)  # prompts only
+        self._require_room("info", params)
         if snapshot.prompts:
             prompt = next((p for p in snapshot.prompts if p.get('kind') == 'approval'), None)
             if prompt:
@@ -285,6 +299,7 @@ class HostedRoomAuthorityRPC:
             raise AuthorityRefusal('unknown_execution')
         if row['status'] == 'queued':
             row = await self.authority.cancel_or_claimed(self.principal, self.ref, row['admission_id'])
+            self._require_room("interrupt", params)
         if row is not None:
             await self.authority.interrupt(self.principal, self.ref, row['generation'])
         return {'interrupted': True, 'status': 'interrupted'}
@@ -306,6 +321,7 @@ class HostedRoomAuthorityRPC:
         if row['status'] == 'unknown':
             await self.authority.resolve_unknown(
                 self.principal, self.ref, row['admission_id'], row['generation'])
+            self._require_room("discard", params)
             # Resolution commits a retained captured answer as ``completed``, not interrupted:
             # report the outcome it committed, so the room settles that answer, never a cancel.
             row = next(r for r, _, _ in self._rows() if r['admission_id'] == row['admission_id'])
@@ -318,12 +334,20 @@ class HostedRoomAuthorityRPC:
         if params['choice'] not in {'once', 'deny'}:
             raise AuthorityRefusal('invalid_params')
         snapshot = await self.authority.attach(self.principal, self.ref, history=False)  # prompts only
+        self._require_room("approve", params)
         prompt = next((p for p in snapshot.prompts if p.get('prompt_id') == params['request_id']
                        and p.get('kind') == 'approval'), None)
         if prompt is None:
             raise AuthorityRefusal('stale_generation')
-        return await self.authority.respond(self.principal, self.ref,
-            snapshot.handle.execution_generation, params['request_id'], {'choice': params['choice']})
+        response = await self.authority.respond(
+            self.principal,
+            self.ref,
+            snapshot.handle.execution_generation,
+            params["request_id"],
+            {"choice": params["choice"]},
+        )
+        self._require_room("approve", params)
+        return response
 
     def resolve_exact(self, *, profile, title, source):
         return self._call('resolve_exact', profile=profile, title=title, source=source)

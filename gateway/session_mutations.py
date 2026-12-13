@@ -431,6 +431,9 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
     and their cached agents. Shared by canonical delete and the owner-run bulk prune.
     ``require_fence``: refuse ``storage_unavailable`` when the shared routing fence could not be
     written (canonical delete, whose exact retry replays the receipt and repeats this call)."""
+    if not hasattr(authority, "deleted_sessions"):
+        authority.deleted_sessions = set()
+    authority.deleted_sessions.update(session_ids)
     store = getattr(authority.runner, 'session_store', None)
     fence_error = None
     if store is not None:

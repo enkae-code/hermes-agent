@@ -183,6 +183,8 @@ class SessionAuthority:
         self.persistence = persistence
         self.epoch = epoch
         self.sessions = {}
+        # ponytail: one id per deletion since startup; ids are never reused.
+        self.deleted_sessions = set()
         self.waiters = {}
         self.events = {}
         self.native_waiters = set()

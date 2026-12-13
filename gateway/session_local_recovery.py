@@ -273,6 +273,7 @@ async def restore_local_session_async(authority, actor, ref):
     if authority.epoch != epoch or (
         live is not None and authority.sessions.get(sid) is not live
     ):
+        _require_not_deleted(authority, sid)
         raise AuthorityRefusal("stale_epoch")
     if actor is not None:
         authority.admit_actor(actor, ref, "session:read")
@@ -282,8 +283,16 @@ async def restore_local_session_async(authority, actor, ref):
     return publish_local_session(authority, sid, prepared)
 
 
+def _require_not_deleted(authority, sid):
+    # A cold restore sees no live entry on either side of a committed delete.
+    if sid in authority.deleted_sessions:
+        raise AuthorityRefusal("not_found")
+
+
 def publish_local_session(authority, sid, prepared, *, route_proof=None):
     """Publish on the owner loop. Startup supplies a locked, read-only route proof."""
+    # Async restore, locked create and startup can all finish preparing after retirement.
+    _require_not_deleted(authority, sid)
     from gateway.session_authority import LiveSession
     from gateway.session_local import LocalSessionAdapter
     receipt, source, route, entry, policy = prepared

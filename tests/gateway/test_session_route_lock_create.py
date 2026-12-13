@@ -1,194 +1,38 @@
 """Locked create must refuse before touching the session store or starting launch work."""
 
 import asyncio
-from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from contextlib import contextmanager
 import hmac
 import json
-from pathlib import Path
-import socket
 import stat
-import subprocess
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock
 
 import pytest
-import pytest_asyncio
-from starlette.testclient import TestClient, WebSocketTestSession
 
 from gateway.config import GatewayConfig
-from gateway.run_api import GatewayRuntimeAPI
-from gateway.runtime_bootstrap import TicketStore
 from gateway.session_authority import SessionAuthority
 from gateway.session_controls import AuthorityConnection
 from gateway.session_local import stage_local_session
 from persistence.core.errors import AuthorityRefusal
 from persistence_assembly import close_stores_under
-from tests.fixtures.storage_holder import policy_key, raw_holder
-from tests.gateway import test_local_create_alias_retry as retry_fixtures
-from tests.gateway.test_local_create_alias_retry import (
+from tests.fixtures import route_lock
+from tests.fixtures.route_lock import (
+    _KEY,
+    _URL,
     _check_hosted_read,
     _during_first_prepare,
     _ping_during_verification,
     _read_session,
     _retry_clock,
 )
+from tests.fixtures.storage_holder import policy_key, raw_holder
 from tui_gateway.contracts.canonical_sessions import CanonicalCreateParams
 
-native_reader = retry_fixtures.native_reader
-locked_retry = retry_fixtures.locked_retry
-
-
-@dataclass
-class RouteOwner:
-    home: Path
-    authority: SessionAuthority
-    remote: AuthorityConnection
-    ws: WebSocketTestSession
-    calls: dict
-    client: TestClient
-    frames: list = field(default_factory=list)
-
-    def params(self, **fields):
-        return {"source": "cli", "cwd": str(self.home), "toolsets": [], **fields}
-
-    async def rpc(self, method, params, *, native=True, ws=None):
-        frame = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        if not native:
-            return await self.remote.dispatch(frame)
-        ws = self.ws if ws is None else ws
-        ws.send_json(frame)
-        while True:
-            reply = ws.receive_json()
-            self.frames.append(reply)
-            if "id" in reply:
-                assert reply["id"] == frame["id"]
-                return reply
-
-    def counts(self):
-        db = self.authority.persistence
-        with raw_holder(db)._read_ctx() as conn:
-            bindings = conn.execute(
-                "SELECT count(*) FROM state_meta WHERE key GLOB ?",
-                (policy_key() + "*",),
-            ).fetchone()[0]
-            routing = conn.execute("SELECT count(*) FROM gateway_routing").fetchone()[0]
-        return {
-            "routing": routing,
-            "rows": db.sessions.count_sessions(),
-            "bindings": bindings,
-            "live": len(self.authority.sessions),
-            "tool_inventory": len(self.authority._inventory_cache),
-            "prefill": len(getattr(self.authority, "_local_prefill", {})),
-            "editor": len(getattr(self.authority, "_local_editor_mcp", {})),
-        }
-
-    @contextmanager
-    def no_create_work(self):
-        before = self.counts()
-        calls = {name: probe.call_count for name, probe in self.calls.items()}
-        yield
-        # Compare before the snapshot itself can charge its reads to the request.
-        assert {name: probe.call_count for name, probe in self.calls.items()} == calls
-        assert self.counts() == before
-
-    async def refused(self, reason, *, native=True, **fields):
-        with self.no_create_work():
-            reply = await self.rpc(
-                "session.create",
-                self.params(**{"fallback": "none", **fields}),
-                native=native,
-            )
-            assert reply["error"]["data"]["reason"] == reason
-        return reply["error"]["data"]
-
-
-@pytest_asyncio.fixture
-async def route_owner(tmp_path, monkeypatch, request):
-    from gateway import run, session_local_mcp
-    from hermes_cli import runtime_provider
-    from run_agent import AIAgent
-
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(run, "_hermes_home", home)
-    (home / "config.yaml").write_text(
-        "platform_toolsets: {cli: []}\n"
-        "model: {provider: custom, default: m, base_url: http://fake.invalid/v1}\n"
-    )
-    runner = run.GatewayRunner(GatewayConfig(sessions_dir=home / "sessions"))
-    db = runner.session_store.persistence
-    options = (
-        {"allow_route_lock_create": True} if getattr(request, "param", False) else {}
-    )
-    authority = SessionAuthority(
-        runner,
-        profile_id=str(home),
-        instance_id="fixture",
-        persistence=db,
-        epoch=db.runtime.begin_epoch(instance_id="fixture"),
-        **options,
-    )
-    runner.session_authority = authority
-    runner.session_runtime_descriptor = {"state": "ready"}
-    tickets = runner.session_ticket_store = TicketStore(
-        authority.instance_id, [str(home)]
-    )
-    ticket = tickets.mint(profile_id=str(home), subject="owner", purpose="interactive")
-    remote = AuthorityConnection(authority, object(), {"user_id": "owner"})
-
-    async def not_native(*_args):
-        pytest.fail("a native ticket reached the dashboard fallback")
-
-    # A disposable socket must not start the sidecar's process-lifetime watcher threads.
-    from tui_gateway import ws as socket_server
-
-    for target, name in (
-        (socket_server, "_start_backend_liveness"),
-        (socket_server.server, "_ensure_skin_watcher"),
-        (socket_server.server, "_ensure_lease_watcher"),
-    ):
-        monkeypatch.setattr(target, name, Mock(return_value=None))
-
-    host = "127.0.0.1"
-    app = GatewayRuntimeAPI(
-        not_native, runner, SimpleNamespace(state=SimpleNamespace(bound_host=host))
-    )
-    try:
-        with (
-            closing(TestClient(app, client=(host, 1234))) as client,
-            client.websocket_connect(
-                f"ws://{host}/api/ws",
-                subprotocols=["hermes-gateway-v1", "hermes-gateway-ticket." + ticket],
-            ) as ws,
-        ):
-            assert ws.receive_json()["params"]["payload"]["session_authority"] is True
-            calls = {}
-            holder = raw_holder(db)
-            # The store, resolver and editor binder still execute normally; only count their calls.
-            for target, name in (
-                (holder, "_read_ctx"),
-                (holder, "_execute_write"),
-                (runtime_provider, "resolve_runtime_provider"),
-                (session_local_mcp, "validate_servers"),
-                (session_local_mcp, "bind_editor_mcp"),
-            ):
-                calls[name] = Mock(wraps=getattr(target, name))
-                monkeypatch.setattr(target, name, calls[name])
-            for target, name in (
-                (AIAgent, "run_conversation"),
-                (socket.socket, "connect"),
-                (subprocess, "Popen"),
-            ):
-                calls[name] = Mock(
-                    side_effect=AssertionError(f"unexpected create edge: {name}")
-                )
-                monkeypatch.setattr(target, name, calls[name])
-            yield RouteOwner(home, authority, remote, ws, calls, client)
-    finally:
-        await remote.close()
-        close_stores_under(home)
+route_owner = route_lock.route_owner
+admission_profile = route_lock.admission_profile
+native_reader = route_lock.native_reader
+locked_retry = route_lock.locked_retry
 
 
 def test_create_contract_fallback_is_omittable_but_not_nullable():
@@ -303,67 +147,6 @@ def test_stage_local_session_checks_its_own_switch(route_owner):
             route_owner.remote.actor,
             route_owner.params(fallback="none"),
         )
-
-
-_URL = "https://openrouter.ai/api/v1"
-_KEY = "sk-or-v1-" + "x" * 32
-
-
-@pytest.fixture
-def admission_profile(route_owner, monkeypatch):
-    from hermes_cli import config, left_core_migration, runtime_provider as rp
-
-    for name in (
-        "OPENROUTER_API_KEY",
-        "OPENROUTER_BASE_URL",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "CUSTOM_BASE_URL",
-    ):
-        # setenv first so teardown restores the original state: a plain create's session inventory loads the
-        # profile .env into os.environ (load_hermes_dotenv), which delenv alone would leave behind.
-        monkeypatch.setenv(name, "")
-        monkeypatch.delenv(name)
-    for module, name in (
-        (rp, "load_pool"),
-        (rp, "_auto_detect_local_model"),
-        (left_core_migration, "recover_for_provider"),
-    ):
-        edge = Mock(side_effect=AssertionError(name))
-        monkeypatch.setattr(module, name, edge)
-        route_owner.calls[name] = edge
-    reads = Mock(wraps=config.get_env_value_prefer_dotenv)
-    monkeypatch.setattr(config, "get_env_value_prefer_dotenv", reads)
-
-    def configure(model=None, root=None, env=None, *, home=route_owner.home):
-        settings = {
-            "model": {
-                "provider": "openrouter",
-                "default": "vendor/model",
-                "context_length": 4096,
-                **(model or {}),
-            },
-            "platform_toolsets": {"cli": []},
-            **(root or {}),
-        }
-        (home / "config.yaml").write_text(json.dumps(settings))
-        values = {
-            "OPENROUTER_BASE_URL": _URL,
-            "OPENROUTER_API_KEY": _KEY,
-            **(env or {}),
-        }
-        for name, value in values.items():
-            if value is None:
-                monkeypatch.delenv(
-                    name, raising=False
-                )  # a previous snapshot may have loaded it
-        (home / ".env").write_text(
-            "".join(f"{k}={v}\n" for k, v in values.items() if v is not None)
-        )
-        reads.reset_mock()
-        return reads
-
-    return configure
 
 
 async def _check_admission(owner, reason):
@@ -1796,6 +1579,19 @@ async def test_unlocked_reconnect_during_drain(
         assert reply["result"]["session_id"] == sid
 
 
+async def _cold_session(
+    route_owner, native_reader, admission_profile, monkeypatch, locked
+):
+    authority = route_owner.authority
+    admission_profile()
+    # The switch gates creation, not reading a previously locked session.
+    with monkeypatch.context() as create:
+        if locked:
+            create.setattr(authority, "allow_route_lock_create", True)
+        ref = await _read_session(route_owner, native_reader, "race", locked=locked)
+    return ref, authority.sessions.pop(ref.session_id).route
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [False, True], indirect=True)
 @pytest.mark.parametrize(
@@ -1806,31 +1602,178 @@ async def test_concurrent_cold_reads_share_publication(
     route_owner, native_reader, admission_profile, monkeypatch, locked, operation
 ):
     authority, actor = route_owner.authority, native_reader.actor
-    admission_profile()
-    # The switch gates creation, not reading a previously locked session.
-    with monkeypatch.context() as create:
-        if locked:
-            create.setattr(authority, "allow_route_lock_create", True)
-        ref = await _read_session(route_owner, native_reader, "race", locked=locked)
-    authority.sessions.pop(ref.session_id)
-    if operation == "resolve-attach":
-        handle, snapshot = await _during_first_prepare(
-            monkeypatch,
-            authority.resolve(actor, ref),
-            lambda: authority.attach(actor, ref, history=False),
-        )
-        assert handle.ref == snapshot.handle.ref == ref
-        return
+    ref, _ = await _cold_session(
+        route_owner, native_reader, admission_profile, monkeypatch, locked
+    )
 
     def resume(rid):
         params = {"session_id": ref.session_id}
         frame = dict(id=rid, method="session.resume", params=params)
         return native_reader.dispatch(frame)
 
-    replies = await _during_first_prepare(monkeypatch, resume(1), lambda: resume(2))
-    for reply in replies:
-        assert "result" in reply, reply.get("error")
+    async def overtake():
+        if operation == "resolve-attach":
+            snapshot = await authority.attach(actor, ref, history=False)
+            assert snapshot.handle.ref == ref
+            subscription = snapshot.subscription_id
+        else:
+            result = (await resume(2))["result"]
+            assert result["session_id"] == ref.session_id
+            subscription = result["subscription_id"]
+        return authority.sessions[ref.session_id], subscription
+
+    first = (
+        authority.resolve(actor, ref) if operation == "resolve-attach" else resume(1)
+    )
+    reply, (winner, subscription) = await _during_first_prepare(
+        monkeypatch, first, overtake
+    )
+    if operation == "resolve-attach":
+        assert reply.ref == ref
+    else:
         assert reply["result"]["session_id"] == ref.session_id
+    assert authority.sessions[ref.session_id] is winner
+    assert winner.subscribers[subscription] == actor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [False, True], indirect=True)
+@pytest.mark.parametrize(
+    "locked", [False, pytest.param(True, marks=pytest.mark.platforms("posix"))]
+)
+@pytest.mark.parametrize("operation", ["resolve", "attach", "resume", "refresh"])
+async def test_delete_during_cold_read_stays_deleted(
+    route_owner, native_reader, admission_profile, monkeypatch, locked, operation
+):
+    authority, actor = route_owner.authority, native_reader.actor
+    ref, route = await _cold_session(
+        route_owner, native_reader, admission_profile, monkeypatch, locked
+    )
+    if operation == "refresh":
+        await authority.resolve(actor, ref)  # a live attach also prepares off-loop
+    sid = ref.session_id
+    store = authority.runner.session_store
+    sessions = authority.persistence.sessions
+    resume = dict(id=1, method="session.resume", params={"session_id": sid})
+
+    async def delete():
+        row = sessions.get(sid)
+        params = dict(
+            session_id=sid,
+            request_id="delete",
+            operation="delete",
+            payload={},
+            expected_revision=row.runtime_revision,
+            expected_generation=row.runtime_generation,
+        )
+        reply = await native_reader.dispatch(
+            dict(id=2, method="session.mutate", params=params)
+        )
+        assert sid in reply["result"]["deleted_ids"]
+        assert sessions.get(sid) is None
+        assert sid not in authority.sessions and route not in store._entries
+
+    async def read():
+        if operation == "resume":
+            reply = await native_reader.dispatch(resume)
+            return reply["error"]["data"]["reason"]
+        with pytest.raises(AuthorityRefusal) as refused:
+            if operation == "resolve":
+                await authority.resolve(actor, ref)
+            else:
+                await authority.attach(actor, ref, history=False)
+        return refused.value.reason
+
+    reason, _ = await _during_first_prepare(monkeypatch, read(), delete)
+    assert reason == "not_found"
+    assert sid not in authority.sessions
+    assert route not in store._entries
+    later = await native_reader.dispatch(dict(resume, id=3))
+    assert later["error"]["data"]["reason"] == "not_found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,disband_at",
+    [
+        ("results", "restore"),
+        ("history", "restore"),
+        ("history", "prepare_history"),
+        ("approve", "attach"),
+        ("info", "attach"),
+        ("resolve_exact", "resolve"),
+    ],
+)
+async def test_hosted_read_refuses_disbanded_room(
+    route_owner, native_reader, monkeypatch, operation, disband_at
+):
+    from dataclasses import asdict
+    from gateway import session_local_recovery as recovery
+    from persistence.gateway.hosted_rooms import HostedTaskIdentity
+    from tests.fixtures.storage_seed import settle_claim
+
+    authority = route_owner.authority
+    db = authority.persistence
+    service, binding, rpc = route_lock.hosted_member(route_owner, native_reader)
+    coords = dict(profile=rpc.profile, source="bot_room")
+    created = await asyncio.to_thread(rpc.create, **coords, title="Group: room")
+    sid = created["session_id"]
+    # Commit a real terminal receipt without launching a member turn.
+    task = HostedTaskIdentity(binding.room_id, "task", "thread", "turn")
+    db.admissions.admit(
+        epoch=authority.epoch,
+        principal_id=rpc.principal.subject,
+        session_id=sid,
+        request_id="hosted:"
+        + json.dumps([asdict(task), 1], sort_keys=True, separators=(",", ":")),
+        payload={"text": "input"},
+    )
+    claim = db.admissions.claim(epoch=authority.epoch, session_id=sid)
+    settle_claim(db, claim, result={"result": {"final_response": "reply"}, "usage": {}})
+
+    def cold_read():
+        authority.sessions.pop(sid)
+        return asyncio.to_thread(getattr(rpc, operation), **coords, session_id=sid)
+
+    async def disband():
+        db.hosted_rooms.disband_room(
+            placement=service.placement,
+            room_id=binding.room_id,
+            expected_gateway_id=binding.gateway_id,
+            expected_epoch=binding.authority_epoch,
+        )
+        assert rpc.authorizer(operation, None, None) is False
+
+    if operation in {"approve", "info", "resolve_exact"}:
+        # A warm prompt read refreshes the session inside attach, not dispatch.
+        if operation == "approve":
+            read = asyncio.to_thread(
+                rpc.approve, session_id=sid, request_id="pending", choice="once"
+            )
+        elif operation == "info":
+            read = asyncio.to_thread(rpc.info, **coords, session_id=sid)
+        else:
+            authority.sessions.pop(sid)
+            read = asyncio.to_thread(rpc.resolve_exact, **coords, title="Group: room")
+        with pytest.raises(AuthorityRefusal, match="permission_denied"):
+            await _during_first_prepare(monkeypatch, read, disband)
+        return
+
+    assert (await cold_read())[-1]["text"] == "reply"
+    if disband_at == "prepare_history":
+        prepare = recovery.prepare_history
+
+        async def disband_before_return(*args):
+            prepared = await prepare(*args)
+            await disband()
+            return prepared
+
+        monkeypatch.setattr(recovery, "prepare_history", disband_before_return)
+        with pytest.raises(AuthorityRefusal, match="permission_denied"):
+            await cold_read()
+    else:
+        with pytest.raises(AuthorityRefusal, match="permission_denied"):
+            await _during_first_prepare(monkeypatch, cold_read(), disband)
 
 
 @pytest.mark.asyncio
