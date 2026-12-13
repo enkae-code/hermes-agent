@@ -258,21 +258,27 @@ async def restore_local_session_async(authority, actor, ref):
     """Verify a read off-loop. Track compression catch-up, but a reconnect is not a new admission."""
     from functools import partial
     from gateway.session_runtime_workers import tracked_write
+
     sid, epoch = ref.session_id, authority.epoch
     live = authority.sessions.get(sid)
     if actor is not None:
         if live is None:
-            authority.admit_actor(actor, ref, 'session:read')
+            authority.admit_actor(actor, ref, "session:read")
         else:
-            authority.authorize(actor, ref, 'session:read')
-    prepared = await tracked_write(authority, partial(prepare_local_session, authority, sid))
-    if authority.epoch != epoch or authority.sessions.get(sid) is not live:
-        raise AuthorityRefusal('stale_epoch')
+            authority.authorize(actor, ref, "session:read")
+    prepared = await tracked_write(
+        authority, partial(prepare_local_session, authority, sid)
+    )
+    # Another cold reader may have published first. Publication checks its source and policy.
+    if authority.epoch != epoch or (
+        live is not None and authority.sessions.get(sid) is not live
+    ):
+        raise AuthorityRefusal("stale_epoch")
     if actor is not None:
-        authority.admit_actor(actor, ref, 'session:read')
+        authority.admit_actor(actor, ref, "session:read")
         authority.require_source_owner(actor, prepared[1])
     elif authority.retiring:  # internal compression recovery, not a client read
-        raise AuthorityRefusal('runtime_draining')
+        raise AuthorityRefusal("runtime_draining")
     return publish_local_session(authority, sid, prepared)
 
 

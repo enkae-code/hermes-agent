@@ -25,7 +25,18 @@ from gateway.session_local import stage_local_session
 from persistence.core.errors import AuthorityRefusal
 from persistence_assembly import close_stores_under
 from tests.fixtures.storage_holder import policy_key, raw_holder
+from tests.gateway import test_local_create_alias_retry as retry_fixtures
+from tests.gateway.test_local_create_alias_retry import (
+    _check_hosted_read,
+    _during_first_prepare,
+    _ping_during_verification,
+    _read_session,
+    _retry_clock,
+)
 from tui_gateway.contracts.canonical_sessions import CanonicalCreateParams
+
+native_reader = retry_fixtures.native_reader
+locked_retry = retry_fixtures.locked_retry
 
 
 @dataclass
@@ -1759,23 +1770,6 @@ async def test_resume_of_a_copied_chat_id_is_refused(
     assert reply["error"]["data"]["reason"] == "storage_unavailable"
 
 
-@pytest_asyncio.fixture
-async def native_reader(route_owner):
-    owner = route_owner
-    identity = dict(
-        user_id="owner",
-        provider="local",
-        native_bootstrap=True,
-        profile_id=str(owner.home),
-        instance_id=owner.authority.instance_id,
-    )
-    connection = AuthorityConnection(owner.authority, object(), identity)
-    try:
-        yield connection
-    finally:
-        await connection.close()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 @pytest.mark.parametrize("operation", ["resume", "omit", "attach"])
@@ -1802,55 +1796,68 @@ async def test_unlocked_reconnect_during_drain(
         assert reply["result"]["session_id"] == sid
 
 
-@pytest_asyncio.fixture
-async def locked_retry(route_owner, admission_profile, native_reader):
-    import fcntl
-    import os
-
-    owner = route_owner
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [False, True], indirect=True)
+@pytest.mark.parametrize(
+    "locked", [False, pytest.param(True, marks=pytest.mark.platforms("posix"))]
+)
+@pytest.mark.parametrize("operation", ["resolve-attach", "resume"])
+async def test_concurrent_cold_reads_share_publication(
+    route_owner, native_reader, admission_profile, monkeypatch, locked, operation
+):
+    authority, actor = route_owner.authority, native_reader.actor
     admission_profile()
-    params = owner.params(request_id="contention", fallback="none")
-    create = dict(id=0, method="session.create", params=params)
-    assert "result" in await native_reader.dispatch(create)
-    fd = os.open(owner.home / "gateway", os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield native_reader, dict(create, id=1)
-    finally:
-        os.close(fd)
-
-
-async def _ping_during_verification(connection, operation, monkeypatch):
-    import fcntl
-    import threading
-
-    attempted, release = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
-    owner_thread = threading.get_ident()
-    real_flock = fcntl.flock
-    on_loop = []
-
-    def pause_verification(fd, flags):
-        if flags & fcntl.LOCK_NB:
-            # A resume can verify more than once (selector and attach). Check every attempt.
-            on_loop.append(threading.get_ident() == owner_thread)
-            loop.call_soon_threadsafe(attempted.set)
-            assert release.wait(4)
-        return real_flock(fd, flags)
-
-    monkeypatch.setattr(fcntl, "flock", pause_verification)
-    pending = asyncio.create_task(operation)
-    try:
-        await asyncio.wait_for(attempted.wait(), 2)
-        ping = await asyncio.wait_for(
-            connection.dispatch(dict(id=22, method="ping", params={})), 2
+    # The switch gates creation, not reading a previously locked session.
+    with monkeypatch.context() as create:
+        if locked:
+            create.setattr(authority, "allow_route_lock_create", True)
+        ref = await _read_session(route_owner, native_reader, "race", locked=locked)
+    authority.sessions.pop(ref.session_id)
+    if operation == "resolve-attach":
+        handle, snapshot = await _during_first_prepare(
+            monkeypatch,
+            authority.resolve(actor, ref),
+            lambda: authority.attach(actor, ref, history=False),
         )
-        assert ping["result"]["pong"] is True and not pending.done()
-    finally:
-        release.set()
-        result = await pending
-    assert on_loop and not any(on_loop)
-    return result
+        assert handle.ref == snapshot.handle.ref == ref
+        return
+
+    def resume(rid):
+        params = {"session_id": ref.session_id}
+        frame = dict(id=rid, method="session.resume", params=params)
+        return native_reader.dispatch(frame)
+
+    replies = await _during_first_prepare(monkeypatch, resume(1), lambda: resume(2))
+    for reply in replies:
+        assert "result" in reply, reply.get("error")
+        assert reply["result"]["session_id"] == ref.session_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["epoch", "replace", "remove"])
+async def test_read_refuses_stale_prepare(
+    route_owner, native_reader, monkeypatch, change
+):
+    from copy import copy
+
+    authority = route_owner.authority
+    ref = await _read_session(route_owner, native_reader, "stale")
+    sid = ref.session_id
+    if change == "epoch":
+        authority.sessions.pop(sid)
+
+    async def invalidate():
+        if change == "epoch":
+            runtime = authority.persistence.runtime
+            authority.epoch = runtime.begin_epoch(instance_id="next")
+        elif change == "replace":
+            authority.sessions[sid] = copy(authority.sessions[sid])
+        else:
+            authority.sessions.pop(sid)
+
+    read = authority.attach(native_reader.actor, ref, history=False)
+    with pytest.raises(AuthorityRefusal, match="stale_epoch"):
+        await _during_first_prepare(monkeypatch, read, invalidate)
 
 
 @pytest.mark.platforms("posix")
@@ -1859,25 +1866,22 @@ async def _ping_during_verification(connection, operation, monkeypatch):
     "operation",
     (
         "resume omit title latest attach cold no-history history transcript events.since "
-        "info worktrees config.get prompt.btw preview.restart handoff.state"
+        "info worktrees config.get prompt.btw preview.restart handoff.state model.options hosted"
     ).split(),
 )
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_contended_seal_check_does_not_block_owner_loop(
     route_owner, admission_profile, native_reader, monkeypatch, operation
 ):
-    from gateway.session_contract import SessionRef
     from tests.fixtures.storage_seed import seed_messages
 
-    owner = route_owner
     admission_profile()
-    params = owner.params(request_id=f"seal-{operation}", fallback="none")
-    created = await native_reader.dispatch(
-        dict(id=0, method="session.create", params=params)
-    )
-    sid = created["result"]["session_id"]
-    authority, connection = owner.authority, native_reader
-    ref = SessionRef(str(owner.home), sid)
+    if operation == "hosted":
+        await _check_hosted_read(route_owner, native_reader, monkeypatch)
+        return
+    authority, connection = route_owner.authority, native_reader
+    ref = await _read_session(route_owner, connection, f"seal-{operation}", locked=True)
+    sid = ref.session_id
     if operation in {"attach", "cold", "no-history"}:
         if operation == "cold":
             authority.sessions.pop(sid)
@@ -1899,10 +1903,9 @@ async def test_contended_seal_check_does_not_block_owner_loop(
             params["text" if method == "prompt.btw" else "url"] = "http://localhost"
         elif operation != "history":
             authority.sessions.pop(sid)
-            if operation == "handoff.state":
+            if operation in {"handoff.state", "model.options", "config.get"}:
                 method = operation
             if operation == "config.get":
-                method = operation
                 params["key"] = "busy"
         read = connection.dispatch(dict(id=21, method=method, params=params))
         assert "result" in await _ping_during_verification(
@@ -1989,12 +1992,9 @@ async def test_contended_locked_retry_keeps_authority_responsive(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route_owner", [True], indirect=True)
 async def test_locked_retry_exhausts_key_lock_timeout(locked_retry, monkeypatch):
-    import fcntl
-
-    # Exercise the real 250 ms retry loop independently of ping or the test waiter's scheduling.
     connection, request = locked_retry
-    attempts = Mock(wraps=fcntl.flock)
-    monkeypatch.setattr(fcntl, "flock", attempts)
+    clock, attempts = _retry_clock(monkeypatch, [0.0, 0.249, 0.250, 1.0])
     reply = await asyncio.wait_for(connection.dispatch(request), 3)
-    assert attempts.call_count > 1
+    assert attempts.call_count == 2  # retry at 249 ms, refuse at 250 ms
+    assert clock.monotonic.call_count == 3
     assert reply["error"]["data"]["reason"] == "storage_unavailable"
