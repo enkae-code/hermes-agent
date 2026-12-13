@@ -110,6 +110,7 @@ class _HomeLayer:
     owner: dict[str, str] = field(default_factory=dict)
     running_scans: int = 0
     scan_generation: int = 0
+    completed_generation: int = 0
 
     def idle_generation(self) -> int | None:
         """A forced rescan can replace profiles without changing directory stamps."""
@@ -507,15 +508,24 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     ):
         return False
     stamps = _plugin_dir_stamps(home)
-    if rescan or stamps != layer.stamps or _skipped_plugin_enabled(layer):
+    # Retry an aborted scan even with unchanged stamps, but don't race a running one.
+    idle = layer.idle_generation()
+    if (
+        rescan
+        or stamps != layer.stamps
+        or (idle is not None and layer.completed_generation != idle)
+        or _skipped_plugin_enabled(layer)
+    ):
         # Judge the stamps' age before scanning: a slow scan must not let a stamp read before it
         # look settled afterwards and get remembered over an install that landed mid-scan.
         settled = _plugin_dir_stamps_settled(stamps)
-        _scan_home_layer(layer, key)
+        generation = _scan_home_layer(layer, key)
         # A stamp still inside its mtime tick may not move for an install landing in that same
         # tick, which would hide the plugin until some later change: keep it unremembered so the
         # next periodic check scans again, until the stamps settle.
-        layer.stamps = stamps if settled else ()
+        with _HOME_LAYERS_LOCK:
+            layer.stamps = stamps if settled else ()
+            layer.completed_generation = generation
         # Publish the completed layer -- stamps AND check time -- before auth
         # sync: it calls list_providers(), which re-enters this function. An
         # unpublished stamp rescanned forever; an unpublished check time
@@ -616,8 +626,8 @@ def _declares_model_provider_kind(plugin_dir: Path) -> bool:
     return _manifest_field(plugin_dir, "kind") == "model-provider"
 
 
-def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
-    """Import the bound home's not-yet-imported provider plugins into *layer*.
+def _scan_home_layer(layer: _HomeLayer, key: str) -> int:
+    """Import the bound home's new provider plugins and return this scan's generation.
 
     ``$HERMES_HOME/plugins/model-providers/<name>/`` first, then plugins cloned flat by
     ``hermes plugins install`` into ``$HERMES_HOME/plugins/<name>/`` that declare
@@ -629,6 +639,7 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
     with _HOME_LAYERS_LOCK:
         layer.running_scans += 1
         layer.scan_generation += 1
+        generation = layer.scan_generation
         layer.disabled = None  # the scan records it again if it still skips a plugin
     try:
         user_dir = _user_plugins_dir()
@@ -648,6 +659,7 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
         _SCANNING_HOME.depth -= 1
         with _HOME_LAYERS_LOCK:
             layer.running_scans -= 1
+    return generation
 
 
 def _discovery_active() -> bool:

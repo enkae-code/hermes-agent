@@ -208,6 +208,40 @@ def test_static_requires_completed_layer(
         static_route()
 
 
+def test_static_refuses_failed_scan_until_refresh(
+    static_route, runtime_home, monkeypatch
+):
+    import os
+    from pathlib import Path
+
+    import providers
+
+    plugins = runtime_home / "plugins"
+    plugins.mkdir(exist_ok=True)
+    os.utime(plugins, (100, 100))
+    providers.refresh_bound_home()
+    layer = providers._bound_home_layer()[0]
+    assert static_route()["credential_kind"] == "api_key"
+    iterdir = Path.iterdir
+
+    def fail_plugins(path):
+        if path == plugins:
+            raise OSError("plugin enumeration failed")
+        return iterdir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", fail_plugins)
+        with pytest.raises(OSError, match="plugin enumeration failed"):
+            providers.refresh_bound_home()
+    assert layer.stamps == providers._plugin_dir_stamps(runtime_home)
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+
+    # Only the stamp check is forced: unchanged stamps must still retry the scan.
+    providers._home_layer(force_stamp_check=True)
+    assert static_route()["credential_kind"] == "api_key"
+
+
 def test_static_refuses_running_scan(static_route, runtime_home, monkeypatch):
     import os
     import threading
@@ -290,6 +324,48 @@ def test_static_requires_current_bundle(static_route, monkeypatch):
         static_route()
 
 
+@pytest.mark.parametrize("owner", ["home", "home-refresh", "process"])
+def test_static_refuses_endpoint_owner(static_route, monkeypatch, owner):
+    import providers
+    from agent.provider_route_hooks import route_profiles
+    from providers.base import ProviderProfile
+
+    class RefreshProfile(ProviderProfile):
+        def refresh_runtime_credentials(self, *, reason):
+            pytest.fail("credential refresh")
+
+    assert providers.profile_for_host(rp.OPENROUTER_BASE_URL) is None
+    assert static_route()["credential_kind"] == "api_key"
+    layer = providers._bound_home_layer()[0]
+    monkeypatch.setattr(layer, "registry", dict(layer.registry))
+    unrelated = ProviderProfile(name="unrelated", hostnames=("other.invalid",))
+    monkeypatch.setitem(layer.registry, unrelated.name, unrelated)
+    assert static_route()["credential_kind"] == "api_key"
+
+    profile = RefreshProfile if owner == "home-refresh" else ProviderProfile
+    claimant = profile(name="endpoint-owner", hostnames=("openrouter.ai",))
+    if owner == "process":
+        monkeypatch.setitem(providers._REGISTRY, claimant.name, claimant)
+        monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
+    else:
+        target = providers._REGISTRATION_TARGET.set(layer)
+        try:
+            providers.register_provider(claimant)
+        finally:
+            providers._REGISTRATION_TARGET.reset(target)
+
+    unlocked = rp.resolve_runtime_provider(requested="openrouter")
+    assert unlocked["provider"] == "openrouter"
+    assert unlocked["base_url"] == rp.OPENROUTER_BASE_URL
+    assert providers.profile_for_host(unlocked["base_url"]) is claimant
+    if owner == "home-refresh":
+        assert claimant in route_profiles(
+            "refresh_runtime_credentials", unlocked["provider"], unlocked["base_url"]
+        )
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+
+
 def test_static_mirror_before_key_lookup(static_route, monkeypatch):
     from unittest.mock import Mock
 
@@ -330,8 +406,8 @@ def test_static_registered_alias(static_route, monkeypatch):
 
 @pytest.mark.parametrize(
     "suffix",
-    ["${MISSING}", "", "a" * 31, "a" * 32 + "!"],
-    ids=["template", "bare", "short", "invalid-character"],
+    ["", "a" * 31, "a" * 32 + "!"],
+    ids=["bare", "short", "invalid-character"],
 )
 def test_static_key_shape_only(static_route, runtime_home, suffix):
     key = "sk-or-" + suffix

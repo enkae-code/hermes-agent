@@ -1334,6 +1334,7 @@ def _static_bundled_provider(requested: str) -> bool:
     generation = layer.idle_generation()
     if (
         generation is None
+        or layer.completed_generation != generation
         or home is None
         or layer.stamp_checked_at is None
         or not layer.stamps
@@ -1346,9 +1347,17 @@ def _static_bundled_provider(requested: str) -> bool:
     ):
         return False
     bundled = providers._BUNDLED.get(requested)
+    # Route hooks also consult the endpoint owner, even under a different name.
+    host = base_url_hostname(OPENROUTER_BASE_URL)
     return (
         bundled is not None
         and providers._lookup(layer, requested) is bundled
+        and not any(
+            providers._host_claims(host, claimed)
+            for profile in (*layer.registry.values(), *providers._REGISTRY.values())
+            if profile is not bundled
+            for claimed in profile.hostnames
+        )
         and layer.idle_generation() == generation
     )
 
