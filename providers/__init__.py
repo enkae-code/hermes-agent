@@ -108,6 +108,13 @@ class _HomeLayer:
     # ``providers.plugin_reload`` compares and swaps when a plugin is updated (#153300)
     trees: dict[str, tuple[str, str]] = field(default_factory=dict)
     owner: dict[str, str] = field(default_factory=dict)
+    running_scans: int = 0
+    scan_generation: int = 0
+
+    def idle_generation(self) -> int | None:
+        """A forced rescan can replace profiles without changing directory stamps."""
+        with _HOME_LAYERS_LOCK:
+            return None if self.running_scans else self.scan_generation
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
@@ -254,6 +261,12 @@ def _has_named_custom_provider(name: str, home: Path | None, hkey: str) -> bool:
     return memo[name]
 
 
+def _lookup(layer: _HomeLayer, name: str) -> ProviderProfile | None:
+    """Resolve a name or alias without triggering discovery or refresh."""
+    canonical = layer.aliases.get(name) or _ALIASES.get(name, name)
+    return layer.registry.get(canonical) or _REGISTRY.get(canonical)
+
+
 def get_provider_profile(name: str) -> ProviderProfile | None:
     """Look up a provider profile by name or alias.
 
@@ -263,12 +276,7 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
         _discover_providers()
     layer, home, key = _bound_home_layer()
     checked = _refresh_home_layer(layer, home, key)
-
-    def lookup(n: str) -> ProviderProfile | None:
-        canonical = layer.aliases.get(n) or _ALIASES.get(n, n)
-        return layer.registry.get(canonical) or _REGISTRY.get(canonical)
-
-    profile = lookup(name)
+    profile = _lookup(layer, name)
     # A newly installed provider is normally first requested by its new name, so a miss
     # re-checks the plugin dirs now (unless this call just did) instead of waiting for the
     # periodic check. ``custom:<route>`` misses resolve to the generic profile below and the
@@ -276,18 +284,18 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
     is_custom_route = isinstance(name, str) and name.lower().startswith("custom:")
     if profile is None and not is_custom_route and not checked and _miss_recheck_due(layer, name):
         if _refresh_home_layer(layer, home, key, force=True):
-            profile = lookup(name)
+            profile = _lookup(layer, name)
     # Named custom routes share the generic wire policy unless a plugin
     # explicitly registered that route. Other names retain exact lookup.
     if profile is None and is_custom_route:
-        profile = lookup("custom")
+        profile = _lookup(layer, "custom")
     # Bare named custom providers (not ``custom:<name>``) that are configured in
     # ``providers:`` / ``custom_providers:`` but lack an explicit profile entry
     # also share the generic wire policy. The helper is memoized (see
     # ``_has_named_custom_provider``) so the miss path stays cheap for per-model loops.
     if profile is None and isinstance(name, str) and not is_custom_route and not _safe_worker():
         if _has_named_custom_provider(name, home, key):
-            profile = lookup("custom")
+            profile = _lookup(layer, "custom")
     return profile
 
 
@@ -503,7 +511,6 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
         # Judge the stamps' age before scanning: a slow scan must not let a stamp read before it
         # look settled afterwards and get remembered over an install that landed mid-scan.
         settled = _plugin_dir_stamps_settled(stamps)
-        layer.disabled = None  # the scan records it again if it still skips a plugin
         _scan_home_layer(layer, key)
         # A stamp still inside its mtime tick may not move for an install landing in that same
         # tick, which would hide the plugin until some later change: keep it unremembered so the
@@ -619,6 +626,10 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
     """
     token = _REGISTRATION_TARGET.set(layer)
     _SCANNING_HOME.depth = getattr(_SCANNING_HOME, "depth", 0) + 1
+    with _HOME_LAYERS_LOCK:
+        layer.running_scans += 1
+        layer.scan_generation += 1
+        layer.disabled = None  # the scan records it again if it still skips a plugin
     try:
         user_dir = _user_plugins_dir()
         if user_dir is not None:
@@ -635,6 +646,8 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
     finally:
         _REGISTRATION_TARGET.reset(token)
         _SCANNING_HOME.depth -= 1
+        with _HOME_LAYERS_LOCK:
+            layer.running_scans -= 1
 
 
 def _discovery_active() -> bool:

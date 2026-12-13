@@ -1331,14 +1331,26 @@ def _static_bundled_provider(requested: str) -> bool:
     if not providers._discovered or providers._discovery_active():
         return False
     layer, home, _ = providers._bound_home_layer()
-    if home is None or layer.stamp_checked_at is None or not layer.stamps:
+    generation = layer.idle_generation()
+    if (
+        generation is None
+        or home is None
+        or layer.stamp_checked_at is None
+        or not layer.stamps
+    ):
         return False
-    if layer.stamps != providers._plugin_dir_stamps(home) or imports_in_flight():
+    if (
+        layer.stamps != providers._plugin_dir_stamps(home)
+        or providers._skipped_plugin_enabled(layer)
+        or imports_in_flight()
+    ):
         return False
-    profiles = {**providers._REGISTRY, **layer.registry}
     bundled = providers._BUNDLED.get(requested)
-    return (bundled is not None and profiles.get(requested) is bundled
-            and not any(requested in p.aliases and p.name != requested for p in profiles.values()))
+    return (
+        bundled is not None
+        and providers._lookup(layer, requested) is bundled
+        and layer.idle_generation() == generation
+    )
 
 
 def _resolve_static_openrouter(requested, target_model, explicit_api_key, explicit_base_url):

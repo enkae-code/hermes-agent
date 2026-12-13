@@ -1543,3 +1543,39 @@ async def test_locked_create_refuses_import_in_flight(
     finally:
         with plugin_reload._in_flight_lock:
             del plugin_reload._in_flight["fixture"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_owner", [True], indirect=True)
+@pytest.mark.parametrize("stale_alias", [False, True])
+async def test_locked_create_replaced_alias(
+    route_owner, admission_profile, monkeypatch, stale_alias
+):
+    import providers
+    from providers.base import ProviderProfile
+
+    reads = admission_profile()
+    layer = providers._home_layer()
+    monkeypatch.setattr(layer, "registry", dict(layer.registry))
+    monkeypatch.setattr(layer, "aliases", dict(layer.aliases))
+    replacement = ProviderProfile(name="fixture")
+    target = providers._REGISTRATION_TARGET.set(layer)
+    try:
+        alias = "openrouter" if stale_alias else "other"
+        providers.register_provider(ProviderProfile(name="fixture", aliases=(alias,)))
+        providers.register_provider(replacement)
+    finally:
+        providers._REGISTRATION_TARGET.reset(target)
+
+    resolved = providers.get_provider_profile("openrouter")
+    if stale_alias:
+        assert resolved is replacement
+        await _check_admission(route_owner, "route_lock_unsupported")
+        assert "OPENROUTER_API_KEY" not in [c.args[0] for c in reads.call_args_list]
+    else:
+        assert resolved is providers._BUNDLED["openrouter"]
+        reply = await route_owner.rpc(
+            "session.create", route_owner.params(request_id="alias", fallback="none")
+        )
+        assert "result" in reply
+        assert route_owner.counts()["bindings"] == 1

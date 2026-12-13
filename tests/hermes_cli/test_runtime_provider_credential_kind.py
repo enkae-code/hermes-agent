@@ -145,7 +145,16 @@ def static_route(runtime_home, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "state", ["cold", "unchecked", "unsettled", "stale", "undiscovered", "discovering"]
+    "state",
+    [
+        "cold",
+        "unchecked",
+        "unsettled",
+        "stale",
+        "undiscovered",
+        "discovering",
+        "reenabled",
+    ],
 )
 def test_static_requires_completed_layer(
     static_route, runtime_home, monkeypatch, state
@@ -156,6 +165,17 @@ def test_static_requires_completed_layer(
 
     plugins = runtime_home / "plugins"
     plugins.mkdir(exist_ok=True)
+    config = runtime_home / "config.yaml"
+    if state == "reenabled":
+        shadow = plugins / "model-providers" / "shadow"
+        shadow.mkdir(parents=True)
+        (shadow / "__init__.py").write_text(
+            "from providers import register_provider\n"
+            "from providers.base import ProviderProfile\n"
+            "register_provider(ProviderProfile(name='openrouter', auth_type='external_process'))\n"
+        )
+        config.write_text("plugins: {disabled: [shadow]}\n")
+        os.utime(shadow.parent, (100, 100))
     os.utime(plugins, (100, 100))
     providers.refresh_bound_home()
     layer, home, key = providers._bound_home_layer()
@@ -177,10 +197,76 @@ def test_static_requires_completed_layer(
         "stale": lambda: os.utime(plugins, (200, 200)),
         "undiscovered": lambda: monkeypatch.setattr(providers, "_discovered", False),
         "discovering": lambda: monkeypatch.setattr(providers, "_discovering", True),
+        "reenabled": lambda: config.write_text("plugins: {disabled: []}\n"),
     }
     invalidate[state]()
+    if state == "reenabled":
+        assert layer.disabled == {"shadow"}
+        assert layer.stamps == providers._plugin_dir_stamps(home)
+        assert providers._skipped_plugin_enabled(layer)
     with pytest.raises(ValueError, match="^route_lock_unsupported$"):
         static_route()
+
+
+def test_static_refuses_running_scan(static_route, runtime_home, monkeypatch):
+    import os
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    import providers
+    from providers.plugin_reload import imports_in_flight
+
+    plugin = runtime_home / "plugins" / "model-providers" / "fixture"
+    plugin.mkdir(parents=True)
+    for directory in (plugin.parent, plugin.parent.parent):
+        os.utime(directory, (100, 100))
+    providers.refresh_bound_home()
+    layer = providers._bound_home_layer()[0]
+    assert static_route()["credential_kind"] == "api_key"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_import(path, source, *, home_key):
+        assert path == plugin
+        entered.set()
+        assert release.wait(10)
+
+    monkeypatch.setattr(providers, "_import_plugin_dir", hold_import)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        scan = worker.submit(copy_context().run, providers.refresh_bound_home)
+        try:
+            assert entered.wait(5)
+            assert layer.stamps == providers._plugin_dir_stamps(runtime_home)
+            assert not imports_in_flight()
+            with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+                static_route()
+        finally:
+            release.set()
+            scan.result(timeout=5)
+    assert static_route()["credential_kind"] == "api_key"
+
+
+def test_static_refuses_scan_during_lookup(static_route, monkeypatch):
+    import providers
+
+    assert static_route()["credential_kind"] == "api_key"
+
+    class RescanOnLookup(dict):
+        scanned = False
+
+        def get(self, name, default=None):
+            if name == "openrouter" and not self.scanned:
+                self.scanned = True
+                providers.refresh_bound_home()
+            return super().get(name, default)
+
+    bundled = RescanOnLookup(providers._BUNDLED)
+    monkeypatch.setattr(providers, "_BUNDLED", bundled)
+    with pytest.raises(ValueError, match="^route_lock_unsupported$"):
+        static_route()
+    assert bundled.scanned
+    assert static_route()["credential_kind"] == "api_key"
 
 
 def test_static_refuses_process_env_only_key(static_route, runtime_home, monkeypatch):
