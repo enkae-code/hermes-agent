@@ -9,13 +9,14 @@ import pytest
 
 from hermes_cli import plugins as plugins_mod
 from hermes_cli.plugins import PluginManager
-from tests.gateway.test_session_plugin_rpc import two_profile_runner
+from tests.gateway.test_session_plugin_rpc import _create_rpc_session, _rpc_authority, two_profile_runner
 
 PLUGIN = '''
 import os, threading
 from hermes_cli.plugin_events import emit_plugin_session_event
 
 CTX = []
+OWNER_CALLS = 0
 
 def _state(params, *, session_id, **kw):
     ctx = CTX[0]
@@ -25,6 +26,11 @@ def _state(params, *, session_id, **kw):
 
 async def _async(params, *, session_id, **kw):
     return {"async": True, "session_id": session_id, "pid": os.getpid()}
+
+async def _owned(params, *, session_id):
+    global OWNER_CALLS
+    OWNER_CALLS += 1
+    return {"calls": OWNER_CALLS, "session_id": session_id, "pid": os.getpid()}
 
 def _from_thread(params, *, session_id, **kw):
     out = []
@@ -44,6 +50,7 @@ def register(ctx):
     CTX.append(ctx)
     ctx.register_rpc("pane.state", _state)
     ctx.register_rpc("pane.async", _async)
+    ctx.register_rpc("pane.owned", _owned, require_local_owner=True)
     ctx.register_rpc("pane.thread", _from_thread)
     ctx.register_rpc("pane.nan", _not_json)
 '''
@@ -51,10 +58,11 @@ def register(ctx):
 
 @pytest.mark.platforms("any")  # the host is a child process: its env/home resolution is per-OS
 @pytest.mark.parametrize("isolation", ["host", "in_process"])
-def test_plugin_rpc_and_session_events_in_either_isolation_mode(tmp_path, monkeypatch, isolation):
+@pytest.mark.asyncio
+async def test_plugin_rpc_and_session_events_in_either_isolation_mode(tmp_path, monkeypatch, isolation):
     from gateway import run_api
-    from hermes_cli.plugins_dispatch import resolve_plugin_command_result
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from gateway.config import GatewayConfig
+    from gateway.session_controls import AuthorityConnection
 
     launch, secondary = tmp_path / "launch", tmp_path / "secondary"
     plugin_dir = secondary / "plugins" / "hostrpc"
@@ -70,34 +78,56 @@ def test_plugin_rpc_and_session_events_in_either_isolation_mode(tmp_path, monkey
     monkeypatch.setenv("HERMES_HOME", str(launch))
     monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
     runner, frames = two_profile_runner(launch, secondary)
+    authority = await _rpc_authority(secondary)
+    registry = runner.session_authorities
+    # Keep the pre-existing event fixture, but use a real authority and native local creation for RPC.
+    authority.sessions.update(registry.remove(secondary).sessions)
+    registry.add(secondary, authority)
+    authority.runner.session_authorities = registry
+    authority.runner.config = GatewayConfig(multiplex_profiles=True)
     monkeypatch.setattr(run_api, "_ACTIVE_RUNNER", runner)
 
     manager = PluginManager(str(secondary))
-    manager.discover_and_load()
+    monkeypatch.setattr(plugins_mod, "_plugin_manager", None)
+    monkeypatch.setattr(plugins_mod, "_plugin_managers_by_home", {str(secondary): manager})
+    owner = AuthorityConnection(authority, object(), {"user_id": "owner"})
+    operator = AuthorityConnection(authority, object(), {"user_id": "other"}, operator=True)
 
-    def call(name, **params):
-        # As the gateway calls it: in the owning profile's scope (``async_owner_scope``).
-        token = set_hermes_home_override(secondary)
-        try:
-            handler = manager._plugin_rpc_methods[f"plugin.hostrpc.{name}"]
-            return resolve_plugin_command_result(handler(params, session_id="in-secondary"))
-        finally:
-            reset_hermes_home_override(token)
+    async def dispatch(connection, name, params):
+        return await connection.dispatch({"id": 1, "method": f"plugin.hostrpc.{name}", "params": params})
+
+    async def call(name, **params):
+        reply = await dispatch(owner, name, {"session_id": "in-secondary", **params})
+        assert "result" in reply, reply
+        return reply["result"]
 
     try:
+        state = await call("pane.state", n=3)
         assert manager._plugins["hostrpc"].error is None
-        state = call("pane.state", n=3)
-        assert (state["pid"] != os.getpid()) is (isolation == "host")
+        if isolation == "host":
+            assert state["pid"] == manager._plugin_host().pid != os.getpid()
+        else:
+            assert state["pid"] == os.getpid()
         assert (state["n"], state["session_id"], state["ctx"], state["module"]) == (3, "in-secondary", True, True)
         assert [f["params"]["payload"]["via"] for f in frames[secondary]] == ["ctx", "module"]
-        assert call("pane.async") == {"async": True, "session_id": "in-secondary", "pid": state["pid"]}
-        assert call("pane.thread") == [True]
+        assert await call("pane.async") == {"async": True, "session_id": "in-secondary", "pid": state["pid"]}
+        assert await call("pane.thread") == [True]
         assert frames[secondary][-1]["params"]["type"] == "plugin.hostrpc.pane.thread"
-        assert call("pane.nan") == "ValueError"
+        assert await call("pane.nan") == "ValueError"
         assert frames[launch] == [] and len(frames[secondary]) == 3
+
+        sid = await _create_rpc_session(owner, secondary)
+        assert await call("pane.owned", session_id=sid) == {"calls": 1, "session_id": sid, "pid": state["pid"]}
+        denied = await dispatch(operator, "pane.owned", {"session_id": sid, "is_owner": True})
+        assert denied["error"]["data"]["reason"] == "permission_denied", denied
+        assert await call("pane.owned", session_id=sid) == {"calls": 2, "session_id": sid, "pid": state["pid"]}
+        legacy = await dispatch(operator, "pane.async", {})
+        assert legacy["result"] == {"async": True, "session_id": None, "pid": state["pid"]}
         manager.unload("hostrpc")
         assert manager._plugin_rpc_methods == {}
     finally:
+        await owner.close()
+        await operator.close()
         manager.unload()
         host = getattr(manager, "_plugin_host_instance", None)
         if host is not None:

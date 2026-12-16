@@ -59,6 +59,96 @@ async def _answer(event):
     return 'ok'
 
 
+async def _rpc_authority(home):
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+
+    store = SessionStore(home / 'sessions', GatewayConfig())
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, _draining=False,
+                             _handle_message=_answer, adapters={},
+                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None)
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    return await initialize_session_authority(runner, profile_id=str(home), instance_id='rpc-fixture')
+
+
+async def _create_rpc_session(connection, home):
+    reply = await connection.dispatch({'id': 'create', 'method': 'session.create', 'params': {
+        'request_id': 'rpc-fixture', 'source': 'gui', 'cwd': str(home), 'model': 'fixture-model'}})
+    assert 'result' in reply, reply
+    return reply['result']['session_id']
+
+
+@pytest.mark.asyncio
+async def test_local_owner_opt_in_at_gateway_dispatch(tmp_path, monkeypatch):
+    from contextlib import AsyncExitStack
+    from gateway.config import Platform
+    from gateway.session_controls import AuthorityConnection
+    from hermes_cli import plugins
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    authority = await _rpc_authority(tmp_path)
+    manager = plugins.PluginManager()
+    monkeypatch.setattr(plugins, '_plugin_manager', manager)
+    calls = []
+
+    # A trusted plugin registers the same inert callable twice; only one method is owner-only.
+    def handler(params, *, session_id):
+        calls.append((params, session_id))
+        return len(calls)
+
+    ctx = plugins.PluginContext(plugins.PluginManifest(name='owner-demo'), manager)
+    ctx.register_rpc('owned', handler, require_local_owner=True)
+    ctx.register_rpc('legacy', handler)
+
+    async def call(connection, method='owned', /, **params):
+        return await connection.dispatch({'id': 1, 'method': f'plugin.owner-demo.{method}', 'params': params})
+
+    async with AsyncExitStack() as stack:
+        def peer(subject, *, operator=False, capabilities=None):
+            identity = {'user_id': subject} if subject else {}
+            if capabilities is not None:
+                identity['capabilities'] = capabilities
+            connection = AuthorityConnection(authority, object(), identity, operator=operator)
+            stack.push_async_callback(connection.close)
+            return connection
+
+        owner, other, operator = peer('owner'), peer('other'), peer('other', operator=True)
+        reader = peer('owner', capabilities=['session:read'])
+        anonymous = peer(None, operator=True)
+        sid = await _create_rpc_session(owner, tmp_path)
+        assert (await call(owner, session_id=sid, require_local_owner=False))['result'] == 1
+        assert calls == [({'session_id': sid, 'require_local_owner': False}, sid)]
+
+        # Fixture-only entries: routed and malformed/legacy local sources, not created by session.create.
+        authority.sessions['routed'] = _live(Platform.TELEGRAM, 'routed', user_id='owner')
+        authority.sessions['unowned'] = _live(Platform.LOCAL, 'unowned')
+        authority.sessions['blank'] = _live(Platform.LOCAL, 'blank', user_id=' ')
+        for connection, params, reason in (
+            (other, {'session_id': sid}, 'permission_denied'),
+            (operator, {'session_id': sid, 'user_id': 'owner', 'is_owner': True}, 'permission_denied'),
+            (reader, {'session_id': sid}, 'permission_denied'),
+            (anonymous, {'session_id': sid}, 'permission_denied'),
+            (owner, {'session_id': 'routed'}, 'permission_denied'),
+            (operator, {'session_id': 'unowned'}, 'permission_denied'),
+            (operator, {'session_id': 'blank'}, 'permission_denied'),
+            (owner, {'session_id': 'absent'}, 'not_found'),
+            (owner, {'session_id': ''}, 'permission_denied'),
+            (owner, {'session_id': None}, 'permission_denied'),
+            (owner, {}, 'permission_denied'),
+            (owner, {'session_id': sid, 'profile': 'wrong-profile'}, 'profile_mismatch'),
+        ):
+            reply = await call(connection, **params)
+            assert reply['error']['data']['reason'] == reason, reply
+            assert len(calls) == 1
+
+        assert (await call(operator, 'legacy', session_id=sid))['result'] == 2
+        assert (await call(owner, 'legacy', n=3))['result'] == 3
+        denied = await call(reader, 'legacy', n=4)
+        assert denied['error']['data']['reason'] == 'permission_denied', denied
+        assert calls[1:] == [({'session_id': sid}, sid), ({'n': 3}, None)]
+
+
 def _live(platform, chat_id, **source):
     from gateway.session import SessionSource
     from gateway.session_authority import LiveSession

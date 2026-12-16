@@ -2435,11 +2435,16 @@ listens for the event frame of type `plugin.<plugin_id>.pane.changed`:
   `session_id`, and the result is whatever JSON your handler returns.
 
 **Security.** A plugin method gets the same gate as a plugin slash command on that gateway: the connection
-needs the `session:control` capability, and a call that names a `session_id` must pass that session's
-authorization (the right profile, the owner of a local session, a superseded conversation is read-only).
-Beyond that, any client the gateway authenticated can call any plugin method with any params. Hermes does
-not check callers per method (`SECURITY.md` §2.6, rule 4): treat a plugin method like a plugin tool, validate
-its params, and never expose through it more than the plugin's own data and actions.
+needs `session:control`, and a call that names a `session_id` must pass that session's ordinary authorization.
+For a method that must only run for the owner of a local session, register it with
+`ctx.register_rpc("pane.state", pane_state, require_local_owner=True)`. The gateway then requires the exact
+session reference in the selected profile to resolve to a local session with a stored owner matching the
+authenticated caller. Operator privileges do not substitute for ownership. This option is set at registration,
+not by request params, and it works in both plugin isolation modes. It adds no handler arguments and grants
+no access to other sessions or the session store.
+
+The default (`False`) leaves existing methods unchanged, including sessionless calls. Treat every plugin
+method like a plugin tool: validate its params, and never expose more than the plugin's own data and actions.
 
 ### Follow the user's self-learning cadence (`review_signals`)
 

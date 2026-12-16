@@ -1,15 +1,18 @@
 """``plugin.<plugin_id>.<name>`` calls and session-scoped plugin events on the session authority.
 
 A plugin method gets the gate of a plugin slash command (``session:control``); a call naming a
-``session_id`` also passes that session's authorization (profile, owner of a local session, a
-superseded conversation is read-only). Any client this gateway authenticated can reach it, so a plugin
-method carries the trust of a plugin tool. The handler runs off the loop, in the owning profile's scope.
+``session_id`` also passes that session's ordinary authorization. A registration can additionally
+require the caller to positively own the named local session. The handler runs off the loop, in the
+owning profile's scope.
 """
 import asyncio
 import contextlib
 import json
 import logging
 
+from gateway.config import Platform
+from gateway.owner_identity import same_owner
+from hermes_cli.plugin_rpc import _LocalOwnerRPC
 from hermes_cli.plugins_dispatch import resolve_plugin_command_result
 from persistence.core.errors import AuthorityRefusal
 
@@ -34,6 +37,18 @@ async def resolve_plugin_rpc(connection, method):
     return await _off_loop(connection, lambda: plugin_rpc_handler(method))
 
 
+def _require_local_owner(connection, ref):
+    # Ordinary authorization has resolved this exact ref. Do not use the event publisher's
+    # agent-id fallback, and do not let the operator capability stand in for ownership.
+    live = connection.authority.sessions.get(ref.session_id) if ref.session_id else None
+    source = live.source if live is not None else None
+    subject = connection.actor.subject
+    if (source is None or source.platform != Platform.LOCAL
+            or not source.user_id or not source.user_id.strip() or not subject or not subject.strip()
+            or not same_owner(source.user_id, subject)):
+        raise AuthorityRefusal('permission_denied')
+
+
 async def call_plugin_rpc(connection, ref, method, handler, params):
     if ref.session_id is not None and not isinstance(ref.session_id, str):
         raise AuthorityRefusal('invalid_params', field='session_id')
@@ -45,6 +60,8 @@ async def call_plugin_rpc(connection, ref, method, handler, params):
         require_serving(connection.authority)
         if 'session:control' not in connection.actor.capabilities:
             raise AuthorityRefusal('permission_denied')
+    if isinstance(handler, _LocalOwnerRPC):
+        _require_local_owner(connection, ref)
     try:
         # Resolved in the worker: an ``async def`` handler's body must not run on the gateway loop.
         result = await _off_loop(connection, lambda: resolve_plugin_command_result(
