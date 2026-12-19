@@ -40753,6 +40753,113 @@
         "title": "SessionMutateResult",
         "type": "object"
       },
+      "SessionOutboundSendParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "target",
+          "message"
+        ],
+        "title": "SessionOutboundSendParams",
+        "type": "object"
+      },
+      "SessionOutboundSendResult": {
+        "additionalProperties": false,
+        "properties": {
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "chat_id": {
+            "title": "Chat Id",
+            "type": "string"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread Id"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "message_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Message Ids",
+            "type": "array"
+          },
+          "origin_session_id": {
+            "title": "Origin Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "receipt_recorded": {
+            "title": "Receipt Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "platform",
+          "chat_id",
+          "message_id",
+          "message_ids",
+          "origin_session_id",
+          "profile",
+          "receipt_recorded"
+        ],
+        "title": "SessionOutboundSendResult",
+        "type": "object"
+      },
       "SessionOwner": {
         "additionalProperties": false,
         "properties": {
@@ -51963,6 +52070,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionMutateResult"
+        }
+      }
+    },
+    {
+      "name": "session.outbound_send",
+      "summary": "Owner-authorized outbound platform send bound server-side to an owned local session; persists delivery receipts only after the matching live adapter confirms delivery.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionOutboundSendParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionOutboundSendResult"
         }
       }
     },

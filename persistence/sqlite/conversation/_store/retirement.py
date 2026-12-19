@@ -108,6 +108,12 @@ def retire_sessions(conn, session_ids, *, expiring=(), media_root):
     retire_terminal_receipts(conn, session_ids, media_root=media_root)
     retire_mutation_receipts(conn, session_ids)
     retire_routes(conn, session_ids, expiring=expiring)
+    if session_ids:
+        conn.execute(
+            "DELETE FROM outbound_send_receipts WHERE origin_session_id IN "
+            "(SELECT value FROM json_each(?))",
+            (json.dumps(list(session_ids)),),
+        )
     from persistence.sqlite.conversation._store.local import retire_local_receipts
     retire_local_receipts(conn, session_ids)
 

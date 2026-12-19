@@ -56,6 +56,14 @@ def keys_of(backend, scope: ProfileScope, profile: str, tag: str, *, owner: str 
     }
 
 
+@pytest.mark.parametrize("operation", ["rekey", "purge"])
+def test_empty_outbound_receipt_facet_is_counted(backend, scope_a, operation):
+    identity = backend.open(scope_a).profile_identity
+    counts = identity.rekey_profile(OLD, NEW) if operation == "rekey" else identity.purge_profile(OLD)
+    assert counts.outbound_send_receipts == 0
+    assert counts.as_dict()["outbound_send_receipts"] == 0
+
+
 def test_rekey_moves_every_facet_and_counts_them(backend, scope_a):
     store_a = backend.open(scope_a)
     seed_profile(backend, scope_a, OLD, "t1")
@@ -245,7 +253,7 @@ def test_rekey_counts_receipts_even_when_none_are_stored(backend, scope_a):
     # CONTRACT: once the names are valid both receipt counts are present, zero when nothing moved.
     facts = store_a.profile_identity.rekey_profile(OLD, NEW).as_dict()
     assert (facts["api_binding_receipts"], facts["local_policy_receipts"]) == (0, 0)
-    assert list(facts)[-3:] == ["gateway_routing", "api_binding_receipts", "local_policy_receipts"]
+    assert facts["gateway_routing"] == 2
 
 
 SENDER, SWEEPER = OwnerStamp(pid=11, started_at=111), OwnerStamp(pid=22, started_at=222)

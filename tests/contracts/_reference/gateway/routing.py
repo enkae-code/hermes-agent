@@ -31,6 +31,7 @@ from persistence.gateway.routing import (
     NeverActivePrune,
     NeverActiveSession,
     OrphanReport,
+    OutboundSendReceipt,
     RecoveredPeerSession,
     TopicAlreadyLinked,
     TopicBinding,
@@ -40,7 +41,8 @@ from persistence.gateway.routing import (
 
 from .._authority import authority_state
 from ..backend import InMemoryBackend, register_repository
-from ..conversation.sessions import blank_session_row
+from ..conversation.lineage import compression_tip
+from ..conversation.sessions import blank_session_row, drop_outbound_receipts
 from ..housekeeping.state_meta import state_meta_table
 
 ROUTE_FENCE_PREFIX = "gateway.retired_route.v1."
@@ -167,6 +169,63 @@ class InMemoryRoutingRepository:
     def _last_active(self, row: Mapping[str, Any]) -> Optional[float]:
         stamp: Optional[float] = self._backend.sessions._last_active(self._backend.scope, row)  # type: ignore[attr-defined]
         return stamp
+
+    # ── outbound delivery receipts ─────────────────────────────────────────
+
+    def _require_live_origin(self, origin: str) -> None:
+        from ..authority.bindings import resolve_physical_target  # bindings imports StoredRoute
+
+        scope = self._backend.scope
+        state = authority_state(self._backend, scope)
+        target = resolve_physical_target(self._backend, scope, state.snapshot, self._store(), origin)
+        if target == origin:
+            target = compression_tip(self._backend, scope, origin)
+        sessions = self._sessions()
+        meta = state_meta_table(self._backend, scope)
+        for sid in (origin, target):
+            if (sid not in sessions or sid in state.snapshot["retired"]
+                    or f"gateway.retired_session.v1.{sid}" in meta):
+                raise SessionRowMissing(origin)
+        if sessions[target]["ended_at"] is not None:
+            raise SessionRowMissing(origin)
+
+    def record_outbound_send_receipts(
+        self, *, platform: str, chat_id: str, message_ids: Iterable[str], profile_name: str,
+        origin_session_id: str, owner_subject: str, thread_id: str | None = None,
+        created_at: float | None = None,
+    ) -> tuple[OutboundSendReceipt, ...]:
+        platform, chat_id = _blank(platform).strip().lower(), _blank(chat_id).strip()
+        profile_name, origin_session_id = _blank(profile_name).strip(), _blank(origin_session_id).strip()
+        owner_subject, thread_id = _blank(owner_subject).strip(), _blank(thread_id).strip() or None
+        if isinstance(message_ids, (str, bytes)):
+            raise ValueError("message_ids must be an iterable of ids, not text")
+        ids = dict.fromkeys(mid for value in message_ids if (mid := _blank(value).strip()))
+        if not all((platform, chat_id, profile_name, origin_session_id, owner_subject, ids)):
+            raise ValueError("outbound receipt fields and message_ids must be non-empty")
+        stamp = time.time() if created_at is None else float(created_at)
+        self._require_live_origin(origin_session_id)
+        receipts = self._store().setdefault("outbound_send_receipts", {})
+        batch = {
+            (platform, chat_id, mid): OutboundSendReceipt(
+                platform, chat_id, mid, thread_id, profile_name, origin_session_id, owner_subject, stamp)
+            for mid in ids
+        }
+        if receipts.keys() & batch.keys():
+            raise PermanentStoreError("duplicate outbound send receipt")
+        receipts.update({key: dataclasses.asdict(row) for key, row in batch.items()})
+        return tuple(batch.values())
+
+    def lookup_outbound_send_receipt(
+        self, *, platform: str, chat_id: str, message_id: str, profile_name: str | None = None,
+    ) -> OutboundSendReceipt | None:
+        key = (_blank(platform).strip().lower(), _blank(chat_id).strip(), _blank(message_id).strip())
+        row = self._store().get("outbound_send_receipts", {}).get(key)
+        if row is None or (profile_name is not None and row["profile_name"] != str(profile_name).strip()):
+            return None
+        return OutboundSendReceipt(**row)
+
+    def delete_outbound_send_receipts_for_sessions(self, session_ids: Iterable[str]) -> int:
+        return drop_outbound_receipts(self._store(), {_blank(sid).strip() for sid in session_ids})
 
     # ── routing index ─────────────────────────────────────────────────────
 

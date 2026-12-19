@@ -60,6 +60,10 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning. The shape follows the
     gateway's own refusal log lines (``gateway/run_notifications.py``): what was refused, for which
     profile, and why."""
+    if method == 'session.outbound_send':
+        # Adapter error details may echo message text. Keep them out of shared logs.
+        logger.debug('%s refused: %s', method, exc.reason)
+        return
     line = '%s refused for profile=%s: %s%s%s'
     args = (method, _profile_label(profile), exc.reason,
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
@@ -163,6 +167,8 @@ def _log_abandoned_teardown(task):
 
 
 class AuthorityConnection:
+    defer_outbound_replies = False  # only the WebSocket writer answers after dispatch returns
+
     def __init__(self, authority, transport, identity, *, operator=False):
         self.authority = authority
         self.transport = transport
@@ -229,6 +235,7 @@ class AuthorityConnection:
                 if connection is None or connection.authority is not sibling:
                     identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
                     connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
+                    connection.defer_outbound_replies = self.defer_outbound_replies
                     self._siblings[sibling.profile_id] = connection
                 return connection
         if registry is not None and registry.starting(profile) is not None:
@@ -303,6 +310,8 @@ class AuthorityConnection:
         handlers['complete.path'] = partial(complete_path, self)
         from gateway.session_prune import prune
         handlers['session.prune'] = partial(prune, self)
+        from gateway.session_outbound_send import outbound_send
+        handlers['session.outbound_send'] = partial(outbound_send, self)
         from gateway.session_usage import account_usage, stats
         handlers['session.stats'] = partial(stats, self)
         handlers['session.account_usage'] = partial(account_usage, self)
@@ -384,7 +393,9 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
-        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
+        # Outbound sends require an already-live origin and must never advance a cold binding.
+        if (method != 'session.outbound_send' and isinstance(ref.session_id, str) and ref.session_id
+                and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
             # A first read of a session recovery never restored: its compression catch-up (#140060)

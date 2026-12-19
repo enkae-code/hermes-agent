@@ -140,14 +140,21 @@ class InMemoryProfileIdentityRepository:
                 moved += 1
         return moved
 
-    def _rekey_receipts(self, *names: str) -> tuple[int, int]:
+    def _rekey_receipts(self, *names: str) -> tuple[int, int, int]:
         """The API binding and local creation receipts moved, in one authority transaction."""
         with authority_state(self._backend, self._backend.scope).transaction() as staged:
             receipts = staged.scope.get("api_bindings", {}).get("receipts", {})
             meta = staged.authority["meta"]
             api = _rekey_stored(receipts, list(receipts), *names)
             local = _rekey_stored(meta, [key for key in meta if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)], *names)
-        return api, local
+        receipts = self._backend.scope_store(self._backend.scope).get("outbound_send_receipts")
+        outbound = 0
+        if receipts is not None:
+            for receipt in receipts.values():
+                if receipt.get("profile_name") == names[0]:
+                    receipt["profile_name"] = names[1]
+                    outbound += 1
+        return api, local, outbound
 
     def rekey_profile(self, old_name: str, new_name: str) -> ProfileRekeyCounts:
         old, new = (old_name or "").strip(), (new_name or "").strip()
@@ -167,7 +174,7 @@ class InMemoryProfileIdentityRepository:
         obligations = self._rekey_obligations(old, new, old_ns, new_ns)
         topics = self._rekey_topics(old, new, old_ns, new_ns)
         routing = self._rekey_routing(old, new, old_ns, new_ns)
-        api, local = self._rekey_receipts(old, new, old_ns, new_ns)
+        api, local, outbound = self._rekey_receipts(old, new, old_ns, new_ns)
         return ProfileRekeyCounts(
             sessions_profile_name=owners,
             gateway_heartbeats_profile=len(heartbeats),
@@ -176,6 +183,7 @@ class InMemoryProfileIdentityRepository:
             gateway_routing=routing,
             api_binding_receipts=api,
             local_policy_receipts=local,
+            outbound_send_receipts=outbound,
             **obligations,
             **topics,
         )
@@ -216,7 +224,14 @@ class InMemoryProfileIdentityRepository:
         beats = [key for key, row in heartbeats.items() if row.get("profile") == name]
         for key in beats:
             del heartbeats[key]
-        return ProfilePurgeCounts(gateway_routing=routed, gateway_heartbeats=len(beats), **self._purge_obligations(name, ns), **self._purge_topics(name, ns))
+        outbound = self._backend.scope_store(self._backend.scope).get("outbound_send_receipts")
+        removed = 0
+        if outbound is not None:
+            doomed = [key for key, receipt in outbound.items() if receipt.get("profile_name") == name]
+            for key in doomed:
+                del outbound[key]
+            removed = len(doomed)
+        return ProfilePurgeCounts(gateway_routing=routed, gateway_heartbeats=len(beats), **self._purge_obligations(name, ns), **self._purge_topics(name, ns), outbound_send_receipts=removed)
 
 
 register_repository("profile_identity", InMemoryProfileIdentityRepository)

@@ -19,7 +19,8 @@ from ..gateway._local_lineage import _receipt
 __all__ = ["SQLiteProfileIdentityRepository"]
 
 _OPTIONAL_TABLE_NAMES = (
-    "telegram_dm_topic_mode", "telegram_dm_topic_bindings", "delivery_obligations")
+    "telegram_dm_topic_mode", "telegram_dm_topic_bindings", "delivery_obligations",
+    "outbound_send_receipts")
 
 
 def _optional_table_columns(conn) -> dict[str, set[str]]:
@@ -31,8 +32,9 @@ def _optional_table_columns(conn) -> dict[str, set[str]]:
     settlement gates its column SQL on the column actually being there rather than on table
     existence, and does not force those migrations.
     """
+    placeholders = ", ".join("?" for _ in _OPTIONAL_TABLE_NAMES)
     existing = {row[0] for row in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?, ?, ?)",
+        f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
         _OPTIONAL_TABLE_NAMES)}
     return {
         table: {row[1] for row in conn.execute(f"PRAGMA table_info('{table}')")}
@@ -179,6 +181,11 @@ class SQLiteProfileIdentityRepository:
                     "WHERE substr(session_key, 1, ?) = ?",
                     (new_ns, ns_len + 1, ns_len, old_ns)).rowcount
 
+            if "outbound_send_receipts" in topic_columns:
+                counts["outbound_send_receipts"] = conn.execute(
+                    "UPDATE outbound_send_receipts SET profile_name = ? WHERE profile_name = ?",
+                    (new, old)).rowcount
+
             routing = conn.execute(
                 "SELECT rowid, session_key, entry_json FROM gateway_routing "
                 "WHERE substr(session_key, 1, ?) = ?", (ns_len, old_ns)).fetchall()
@@ -249,6 +256,10 @@ class SQLiteProfileIdentityRepository:
                 counts["telegram_dm_topic_bindings"] = conn.execute(
                     "DELETE FROM telegram_dm_topic_bindings "
                     f"WHERE {by_profile}substr(session_key, 1, ?) = ?", params).rowcount
+
+            if "outbound_send_receipts" in topic_columns:
+                counts["outbound_send_receipts"] = conn.execute(
+                    "DELETE FROM outbound_send_receipts WHERE profile_name = ?", (name,)).rowcount
 
         with translated():
             self._store.holder()._execute_write(_do)

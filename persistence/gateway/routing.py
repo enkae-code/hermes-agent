@@ -31,6 +31,7 @@ __all__ = [
     "NeverActivePrune",
     "NeverActiveSession",
     "OrphanReport",
+    "OutboundSendReceipt",
     "RecoveredPeerSession",
     "RoutingRepository",
     "TopicAlreadyLinked",
@@ -77,6 +78,20 @@ class TopicAlreadyLinked(Conflict, ValueError):
     def __init__(self, session_id: str) -> None:
         super().__init__("topic_binding", session_id)
         self.args = ("session is already linked to another Telegram topic",)
+
+
+@dataclass(frozen=True, slots=True)
+class OutboundSendReceipt:
+    """One confirmed outbound platform message bound to its originating local session."""
+
+    platform: str
+    chat_id: str
+    message_id: str
+    thread_id: str | None
+    profile_name: str
+    origin_session_id: str
+    owner_subject: str
+    created_at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +253,21 @@ class RoutingRepository(Protocol):
     """Gateway routing index, routing peers and Telegram DM topic state of the bound store."""
 
     # ── writes ──────────────────────────────────────────────────────────────
+
+    def record_outbound_send_receipts(
+        self, *, platform: str, chat_id: str, message_ids: Iterable[str], profile_name: str,
+        origin_session_id: str, owner_subject: str, thread_id: str | None = None,
+        created_at: float | None = None,
+    ) -> tuple[OutboundSendReceipt, ...]:
+        ...
+
+    def lookup_outbound_send_receipt(
+        self, *, platform: str, chat_id: str, message_id: str, profile_name: str | None = None,
+    ) -> OutboundSendReceipt | None:
+        ...
+
+    def delete_outbound_send_receipts_for_sessions(self, session_ids: Iterable[str]) -> int:
+        ...
 
     def upsert_routing_entry(self, session_key: str, entry_json: str, *, routing_scope: str = "") -> None:
         """Insert or replace the entry under ``session_key`` in ``routing_scope``. An empty key or entry is a silent no-op; a retired route (``route_retired``) is silently skipped inside the same write."""

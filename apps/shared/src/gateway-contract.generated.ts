@@ -4920,6 +4920,23 @@ export interface SessionPruneResult {
   routing_deleted?: number | null
   skipped?: number | null
 }
+export interface SessionOutboundSendParams {
+  profile?: string | null
+  session_id: string
+  target: string
+  message: string
+  thread_id?: string | null
+}
+export interface SessionOutboundSendResult {
+  platform: string
+  chat_id: string
+  thread_id?: string | null
+  message_id: string
+  message_ids: string[]
+  origin_session_id: string
+  profile: string
+  receipt_recorded: boolean
+}
 export interface CommandObserveParams {
   session_id: string
   name: string
@@ -7341,6 +7358,8 @@ export interface CanonicalRpcMethods {
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
+  /** Owner-authorized outbound platform send bound server-side to an owned local session; persists delivery receipts only after the matching live adapter confirms delivery. */
+  'session.outbound_send': { params: SessionOutboundSendParams; result: SessionOutboundSendResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
@@ -7407,6 +7426,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.interrupt',
   'session.list',
   'session.mutate',
+  'session.outbound_send',
   'session.prune',
   'session.redirect',
   'session.resume',

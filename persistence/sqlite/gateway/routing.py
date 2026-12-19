@@ -17,12 +17,13 @@ from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.core.artifacts import SessionArtifacts
 from persistence.gateway.routing import (
     ORPHAN_ADOPTION_MAX_GAP_S, NeverActivePrune, NeverActiveSession, OrphanReport, RecoveredPeerSession,
-    TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name,
+    OutboundSendReceipt, TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.core import _session_row_dict
 from ..conversation._store.local import owned_lineage_ids
+from ..conversation._store.retirement import retired_in
 from ..conversation._store.sessions import _own_profile_name
 from ..conversation.sessions import session_record
 from ._local_lineage import hand_off_conversations, moved_receipts
@@ -54,6 +55,11 @@ def _topic_binding_from_row(row) -> TopicBinding:
     """
     known = TopicBinding.__dataclass_fields__
     return TopicBinding(**{key: value for key, value in dict(row).items() if key in known})
+
+
+def _outbound_send_receipt_from_row(row) -> OutboundSendReceipt:
+    known = OutboundSendReceipt.__dataclass_fields__
+    return OutboundSendReceipt(**{key: value for key, value in dict(row).items() if key in known})
 
 
 class SQLiteRoutingRepository:
@@ -114,6 +120,85 @@ class SQLiteRoutingRepository:
             " IN (SELECT value FROM json_each(?))", (json.dumps(sorted(session_ids)),))
 
     # ── writes ──────────────────────────────────────────────────────────────
+
+    def record_outbound_send_receipts(
+        self, *, platform: str, chat_id: str, message_ids: Iterable[str], profile_name: str,
+        origin_session_id: str, owner_subject: str, thread_id: str | None = None,
+        created_at: float | None = None,
+    ):
+        platform = ("" if platform is None else str(platform).strip()).lower()
+        chat_id, profile_name = ("" if chat_id is None else str(chat_id).strip()), ("" if profile_name is None else str(profile_name).strip())
+        origin_session_id = "" if origin_session_id is None else str(origin_session_id).strip()
+        owner_subject = "" if owner_subject is None else str(owner_subject).strip()
+        thread_id = ("" if thread_id is None else str(thread_id).strip()) or None
+        if isinstance(message_ids, (str, bytes)):
+            raise ValueError("message_ids must be an iterable of ids, not text")
+        ids = tuple(dict.fromkeys(sid for value in message_ids if value is not None if (sid := str(value).strip())))
+        if not all((platform, chat_id, profile_name, origin_session_id, owner_subject)) or not ids:
+            raise ValueError("outbound receipt fields and message_ids must be non-empty")
+        stamp = time.time() if created_at is None else float(created_at)
+        rows = tuple(
+            OutboundSendReceipt(platform, chat_id, mid, thread_id, profile_name, origin_session_id, owner_subject, stamp)
+            for mid in ids
+        )
+        with translated():
+            holder = self._store.holder()
+            def _write(conn):
+                # Resolve the stable local owner to its current transcript within this write.
+                # The owner must remain present and unfenced; the physical target must be live.
+                from persistence.sqlite.authority._local import local_physical_target
+                target_id = local_physical_target(conn, origin_session_id)
+                if target_id == origin_session_id:
+                    from persistence.sqlite.conversation._store.compression import _compression_tip_on
+                    target_id = _compression_tip_on(holder, conn, origin_session_id)
+                if retired_in(conn, origin_session_id) or retired_in(conn, target_id):
+                    raise SessionRowMissing(origin_session_id)
+                live = conn.execute(
+                    "SELECT 1 FROM sessions AS origin JOIN sessions AS target ON target.id = ? "
+                    "WHERE origin.id = ? AND target.ended_at IS NULL",
+                    (target_id, origin_session_id),
+                ).fetchone()
+                if live is None:
+                    raise SessionRowMissing(origin_session_id)
+                conn.executemany(
+                    "INSERT INTO outbound_send_receipts "
+                    "(platform,chat_id,message_id,thread_id,profile_name,origin_session_id,owner_subject,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    [(r.platform,r.chat_id,r.message_id,r.thread_id,r.profile_name,r.origin_session_id,r.owner_subject,r.created_at) for r in rows],
+                )
+            holder._execute_write(_write)
+        return rows
+
+    def lookup_outbound_send_receipt(
+        self, *, platform: str, chat_id: str, message_id: str, profile_name: str | None = None,
+    ):
+        platform = "" if platform is None else str(platform).strip().lower()
+        chat_id = "" if chat_id is None else str(chat_id).strip()
+        message_id = "" if message_id is None else str(message_id).strip()
+        if not platform or not chat_id or not message_id:
+            return None
+        sql = "SELECT * FROM outbound_send_receipts WHERE platform=? AND chat_id=? AND message_id=?"
+        params = [platform, chat_id, message_id]
+        if profile_name is not None:
+            profile_name = str(profile_name).strip()
+            if not profile_name:
+                return None
+            sql += " AND profile_name=?"
+            params.append(profile_name)
+        with translated():
+            row = self._store.holder()._read_one(sql, params)
+        if row is None:
+            return None
+        return _outbound_send_receipt_from_row(row)
+
+    def delete_outbound_send_receipts_for_sessions(self, session_ids: Iterable[str]) -> int:
+        ids = tuple(dict.fromkeys(value for sid in session_ids if sid is not None if (value := str(sid).strip())))
+        if not ids:
+            return 0
+        with translated():
+            return self._store.holder()._write_rowcount(
+                "DELETE FROM outbound_send_receipts WHERE origin_session_id IN "
+                "(SELECT value FROM json_each(?))", (json.dumps(ids),))
 
     def upsert_routing_entry(self, session_key: str, entry_json: str, *, routing_scope: str = "") -> None:
         if not session_key or not entry_json:

@@ -169,6 +169,9 @@ class WSTransport:
         self._token_flush_armed = False
         # Socket writes need an async boundary: several batches can queue on the loop during a stall.
         self._send_lock = asyncio.Lock()
+        # One budget across every profile served on this socket. A reservation
+        # covers both delivery and the subsequent wait for the serialized writer.
+        self._outbound_replies: dict[object, asyncio.Task | None] = {}
         self._abort_requested = False
         # One socket close per transport: the send-deadline path and abort() both reach for a 1011,
         # and under load both fire — latched on the loop thread so the peer gets a single close frame.
@@ -246,6 +249,38 @@ class WSTransport:
         """The WebSocket this transport writes to (what sign-out tracks a browser tab by)."""
         return self._ws
 
+    def defer_outbound_reply(self, start: Callable[[], asyncio.Task], answer: Callable[[asyncio.Task], dict],
+                             current: Callable[[], bool]) -> bool:
+        """Reserve before dispatch, without waiting for either delivery or socket capacity."""
+        pending = self._outbound_replies
+        if self._closed or len(pending) >= 4:
+            return False
+        slot = object()
+        pending[slot] = None
+        try:
+            delivery = start()
+
+            async def observe() -> None:
+                # Cancelling this wait leaves the authority's tracked mutation alone.
+                await asyncio.wait((delivery,))
+                if self._closed or not current():
+                    return
+                # Bound lock contention as well as send_text. Never time out delivery.
+                try:
+                    async with asyncio.timeout(_WS_SEND_DEADLINE_S):
+                        await self.write_many_if_current_async([answer(delivery)], current)
+                except TimeoutError:
+                    self._closed = True
+                    self._loop.create_task(self._close_socket(1011, "outbound reply deadline"))
+
+            task = self._loop.create_task(observe())
+            pending[slot] = task
+            task.add_done_callback(lambda _: pending.pop(slot, None))
+        finally:
+            if pending.get(slot) is None:  # authority full or task creation failed
+                pending.pop(slot, None)
+        return True
+
     async def write_async(self, obj: dict) -> bool:
         """Send from the owning loop; awaits until the frame is on the wire. Buffered tokens are flushed
         ahead of it in the SAME batch so nothing slips between."""
@@ -308,6 +343,10 @@ class WSTransport:
 
     def close(self) -> None:  # loop thread (handle_ws finally), so the TimerHandle is safe
         self._closed = True
+        for observer in self._outbound_replies.values():
+            if observer is not None:
+                observer.cancel()
+        self._outbound_replies.clear()
         if self._token_flush_handle is not None:
             self._token_flush_handle.cancel()
             self._token_flush_handle = None
@@ -389,7 +428,9 @@ def _authority_connection(ws: Any, transport: WSTransport, auth_identity: dict |
     if authority is None:
         return None
     from gateway.session_controls import AuthorityConnection
-    return AuthorityConnection(authority, transport, auth_identity or {}, operator=operator)
+    connection = AuthorityConnection(authority, transport, auth_identity or {}, operator=operator)
+    connection.defer_outbound_replies = True
+    return connection
 
 
 async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any, transport: WSTransport) -> Any:

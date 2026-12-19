@@ -15,7 +15,7 @@ import json
 import threading
 import time
 from datetime import UTC, datetime
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import (
     JsonValue,
@@ -208,8 +208,22 @@ def _cooldown_columns(cooldown: Any) -> dict[str, Any]:
     return {"compression_failure_cooldown_until": cooldown.until, "compression_failure_error": cooldown.error}
 
 
+def drop_outbound_receipts(tables: dict[str, Any], origins: set[str]) -> int:
+    receipts = tables.get("outbound_send_receipts", {})
+    keys = [key for key, row in receipts.items() if row["origin_session_id"] in origins]
+    for key in keys:
+        del receipts[key]
+    return len(keys)
+
+
 class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, SessionListingMixin):
     """See module docstring; semantics follow persistence/conversation/sessions.py exactly."""
+
+    @staticmethod
+    def _retire_staged(staged_scope: dict[str, Any], staged_authority: dict[str, Any],
+                       doomed: Sequence[str], media_root: Optional[str]) -> None:
+        SessionDeleteMixin._retire_staged(staged_scope, staged_authority, doomed, media_root)
+        drop_outbound_receipts(staged_scope, set(doomed))
 
     def __init__(self, backend: InMemoryBackend) -> None:
         self._backend = backend

@@ -329,6 +329,20 @@ CREATE TABLE IF NOT EXISTS gateway_routing (
     PRIMARY KEY (scope, session_key)
 );
 
+CREATE TABLE IF NOT EXISTS outbound_send_receipts (
+    platform TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    thread_id TEXT,
+    profile_name TEXT NOT NULL,
+    origin_session_id TEXT NOT NULL,
+    owner_subject TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (platform, chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_send_receipts_session
+    ON outbound_send_receipts(origin_session_id);
+
 CREATE TABLE IF NOT EXISTS gateway_hygiene_state (
     session_key TEXT PRIMARY KEY,
     failure_streak INTEGER NOT NULL DEFAULT 0

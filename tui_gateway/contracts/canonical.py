@@ -132,6 +132,29 @@ canonical_method("session.prune", params=SessionPruneParams, result=SessionPrune
                      "selected, skipping busy sessions and retained reset owners.")
 
 
+class SessionOutboundSendParams(ProfileParams):
+    session_id: str
+    target: str
+    message: str
+    thread_id: str | None = None
+
+
+class SessionOutboundSendResult(Result):
+    platform: str
+    chat_id: str
+    thread_id: str | None = None
+    message_id: str
+    message_ids: list[str]
+    origin_session_id: str
+    profile: str
+    receipt_recorded: bool
+
+
+canonical_method("session.outbound_send", params=SessionOutboundSendParams, result=SessionOutboundSendResult,
+                 doc="Owner-authorized outbound platform send bound server-side to an owned local session; "
+                     "persists delivery receipts only after the matching live adapter confirms delivery.")
+
+
 class CommandObserveParams(Params):
     session_id: str
     name: str

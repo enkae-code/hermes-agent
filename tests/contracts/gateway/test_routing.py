@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 import pytest
 
-from persistence import SessionArtifacts, SessionId
+from persistence import PermanentStoreError, SessionArtifacts, SessionId, SessionRowMissing
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import RECOVERABLE_END_REASONS, NewSession, SessionLineageKind
 from persistence.conversation.usage import UsageDelta
@@ -23,6 +23,7 @@ from persistence.gateway.routing import (
     TOPIC_SCHEMA_META_KEY,
     GatewayRuntime,
     NeverActivePrune,
+    OutboundSendReceipt,
     RoutingRepository,
     gateway_runtime,
     resume_route,
@@ -78,6 +79,64 @@ def _race(*calls: Callable[[], Any]) -> list:
 
 def test_repository_satisfies_protocol(backend, scope_a):
     assert isinstance(backend.open(scope_a).routing, RoutingRepository)
+
+
+def test_outbound_receipts_follow_logical_origin_until_retirement(backend, scope_a, scope_b):
+    store = backend.open(scope_a)
+    origin = SessionId("gr-owner")
+    store.sessions.create(_new(origin, source="cli"))
+    store.sessions.end(origin, "compression")
+    store.sessions.create(_new("gr-tip", source="cli", parent_session_id=origin))
+    fields = dict(platform=" Fluxer ", chat_id=" 42 ", profile_name=scope_a.name,
+                  origin_session_id=origin, owner_subject="owner", created_at=1.0)
+    rows = store.routing.record_outbound_send_receipts(**fields, message_ids=[" a ", "a", "b"])
+    assert rows == tuple(OutboundSendReceipt("fluxer", "42", mid, None, scope_a.name, origin, "owner", 1.0)
+                         for mid in ("a", "b"))
+    key = dict(platform="fluxer", chat_id="42", message_id="a")
+    assert store.routing.lookup_outbound_send_receipt(**key, profile_name=scope_a.name) == rows[0]
+    assert store.routing.lookup_outbound_send_receipt(**key, profile_name=scope_b.name) is None
+    assert backend.open(scope_b).routing.lookup_outbound_send_receipt(**key) is None
+    with pytest.raises(PermanentStoreError):
+        store.routing.record_outbound_send_receipts(**fields, message_ids=["new", "a"])
+    assert store.routing.lookup_outbound_send_receipt(platform="fluxer", chat_id="42", message_id="new") is None
+    assert store.routing.delete_outbound_send_receipts_for_sessions(["gr-tip"]) == 0
+    assert store.routing.lookup_outbound_send_receipt(**key) == rows[0]
+    store.sessions.delete(origin, media_root=MEDIA_ROOT)
+    assert store.routing.lookup_outbound_send_receipt(**key) is None
+    with pytest.raises(SessionRowMissing):
+        store.routing.record_outbound_send_receipts(**fields, message_ids=["late"])
+
+
+@pytest.mark.parametrize("retired", ["owner", "tip"])
+def test_outbound_receipts_respect_owning_store_marker(backend, scope_a, retired):
+    store = backend.open(scope_a)
+    owner = SessionId("owner")
+    store.sessions.create(_new(owner, source="cli"))
+    store.sessions.end(owner, "compression")
+    store.sessions.create(_new("tip", source="cli", parent_session_id=owner))
+    fields = dict(platform="fluxer", chat_id="42", profile_name=scope_a.name,
+                  origin_session_id=owner, owner_subject="owner")
+    (before,) = store.routing.record_outbound_send_receipts(**fields, message_ids=["before"])
+    # Synthetic coexistence with intact lineage; normal deletion also removes rows.
+    store.state_meta.set("gateway.retired_session.v1." + retired, '{"own":true}')
+    with pytest.raises(SessionRowMissing):
+        store.routing.record_outbound_send_receipts(**fields, message_ids=["a", "b"])
+    assert store.routing.lookup_outbound_send_receipt(platform="fluxer", chat_id="42", message_id="before") == before
+    assert store.routing.delete_outbound_send_receipts_for_sessions([owner]) == 1
+
+
+def test_outbound_receipt_owner_is_not_a_shared_route(backend, scope_a):
+    store = backend.open(scope_a)
+    sid = SessionId("gr-origin")
+    store.sessions.create(_new(sid, source="cli"))
+    key = f"agent:{scope_a.name}:telegram:42"
+    store.routing.fence_retired_routes([sid], namespace=scope_a.name)
+    assert store.routing.route_retired(key, _entry(key, sid))
+    (row,) = store.routing.record_outbound_send_receipts(
+        platform="fluxer", chat_id="42", profile_name=scope_a.name, message_ids=["m"],
+        origin_session_id=sid, owner_subject="owner")
+    assert row.origin_session_id == sid
+    assert store.routing.route_retired(key, _entry(key, sid))
 
 
 def test_empty_identities_are_silent_no_ops(backend, scope_a):
@@ -173,6 +232,11 @@ def test_record_peer_reinserts_a_retired_id(backend, scope_a):
     # The self-heal insert runs no retirement check: the row comes back.
     _peer(store_a, "gr-retired", "telegram:ret")
     assert store_a.sessions.get(SessionId("gr-retired")).session_key == "telegram:ret"
+    # Peer repair does not clear this store's retirement marker.
+    with pytest.raises(SessionRowMissing):
+        store_a.routing.record_outbound_send_receipts(
+            platform="fluxer", chat_id="42", profile_name=scope_a.name, message_ids=["late"],
+            origin_session_id="gr-retired", owner_subject="owner")
 
 
 # ── latest_session_for_peer ───────────────────────────────────────────────────

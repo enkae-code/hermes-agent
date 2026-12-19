@@ -59,6 +59,7 @@ class ProfileRekeyCounts:
     gateway_routing: Optional[int] = None
     api_binding_receipts: Optional[int] = None
     local_policy_receipts: Optional[int] = None
+    outbound_send_receipts: Optional[int] = None
 
     def as_dict(self) -> dict[str, int]:
         """The count dict: one key per facet the store has."""
@@ -74,6 +75,7 @@ class ProfilePurgeCounts:
     delivery_obligations: Optional[int] = None
     telegram_dm_topic_mode: Optional[int] = None
     telegram_dm_topic_bindings: Optional[int] = None
+    outbound_send_receipts: Optional[int] = None
 
     def as_dict(self) -> dict[str, int]:
         """The count dict: one key per facet the store has."""

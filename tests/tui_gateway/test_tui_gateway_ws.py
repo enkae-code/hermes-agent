@@ -314,6 +314,71 @@ def test_ws_failed_reply_from_dispatcher_ends_the_connection(monkeypatch):
     assert log == ["dispatch:fast", "done:fast", "teardown"]
 
 
+@pytest.mark.asyncio
+async def test_outbound_reply_deadline_includes_wait_for_socket_lock(monkeypatch):
+    closed = asyncio.Event()
+    codes, frames = [], []
+
+    class FakeWS:
+        async def send_text(self, line):
+            frames.append(line)
+
+        async def close(self, code):
+            codes.append(code)
+            closed.set()
+
+    transport = ws_mod.WSTransport(FakeWS(), asyncio.get_running_loop())
+    monkeypatch.setattr(ws_mod, "_WS_SEND_DEADLINE_S", 0.05)
+    completed = asyncio.Event()
+
+    async def deliver():
+        completed.set()
+        return {"ok": True}
+
+    async with transport._send_lock:
+        assert transport.defer_outbound_reply(
+            lambda: asyncio.create_task(deliver()), lambda done: {"id": 1, "result": done.result()}, lambda: True)
+        await asyncio.wait_for(completed.wait(), 5)
+        await asyncio.wait_for(closed.wait(), 3)
+        assert transport.closed and codes == [1011] and not frames
+
+
+@pytest.mark.asyncio
+async def test_outbound_reply_close_releases_writer_without_cancelling_delivery():
+    entered, interrupted, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started = asyncio.Event()
+
+    class FakeWS:
+        async def send_text(self, line):
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                interrupted.set()
+                raise
+
+    async def deliver():
+        started.set()
+        await release.wait()
+        return "settled"
+
+    transport = ws_mod.WSTransport(FakeWS(), asyncio.get_running_loop())
+    delivery = asyncio.create_task(deliver())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert transport.defer_outbound_reply(
+            lambda: delivery, lambda done: {"id": 1, "result": done.result()}, lambda: True)
+        assert transport.defer_outbound_reply(
+            lambda: asyncio.create_task(started.wait()), lambda done: {"id": 2, "result": done.result()}, lambda: True)
+        await asyncio.wait_for(entered.wait(), 5)
+        transport.close()
+        await asyncio.wait_for(interrupted.wait(), 3)
+        assert not delivery.done()
+    finally:
+        release.set()
+    assert await asyncio.wait_for(delivery, 5) == "settled"
+
+
 def test_ws_transport_serializes_concurrent_sends():
     active_sends = 0
     max_active_sends = 0
