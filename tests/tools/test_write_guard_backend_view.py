@@ -199,17 +199,25 @@ def test_special_file_swapped_in_after_the_stat_is_refused(tmp_path, monkeypatch
     assert _backend_page_matches_host(str(target), "", 1, 0) is False
 
 
-@pytest.mark.parametrize("payload", [b"alpha\r\nbeta\r\n", b"alpha\nbeta", b"x" * (4 * get_max_line_length() + 20) + b"\n"])
-def test_whole_read_through_backend_for_line_endings_and_clamped_lines(same_path, payload):
+@pytest.mark.parametrize(
+    ("payload", "clamped"),
+    [
+        (b"alpha\r\nbeta\r\n", False),
+        (b"alpha\nbeta", False),
+        (b"y" * get_max_line_length() + b"\n", False),
+        (b"x" * (4 * get_max_line_length() + 20) + b"\n", True),
+    ],
+)
+def test_whole_read_through_backend_for_line_endings_and_clamped_lines(same_path, payload, clamped):
     root, task = same_path
     target = root / "line-shapes.txt"
     target.write_bytes(payload)
     read = _dispatch("read_file", task, path=str(target))
-    refused_or_written = _write(task, target, "replacement\n")
-    if read.get("truncated_lines"):
-        assert refused_or_written.get("stale_write_blocked"), refused_or_written
-    else:
-        assert not refused_or_written.get("stale_write_blocked") and "error" not in refused_or_written
+    assert bool(read.get("truncated_lines")) is clamped, read
+    result = _write(task, target, "replacement\n")
+    # A clamped read counts as redacted, so it must never authorize an overwrite.
+    assert bool(result.get("stale_write_blocked")) is clamped, result
+    assert clamped or "error" not in result, result
 
 
 def test_redacted_backend_read_does_not_allow_overwrite(same_path):
