@@ -166,7 +166,7 @@ class FileStateRegistry:
                     f"{resolved} was modified since you last read it "
                     "on disk (by a terminal command, a script, another process "
                     "or an unrecorded writer), so the content you read is out of "
-                    "date. Re-read it in full (read_file without offset/limit) "
+                    "date. Re-read it in full (read_file without offset/limit, or every page of it if it needs offset/limit) "
                     "before overwriting it, or use patch for a targeted edit.")
             if partial:
                 return (

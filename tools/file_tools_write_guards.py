@@ -591,7 +591,7 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
         return (
             f"{filepath} was modified since you last read it (by a terminal command, a script, "
             "another process or a concurrent agent), so the content you read is out of date. "
-            "Re-read it in full (read_file without offset/limit) before overwriting it, or use "
+            "Re-read it in full (read_file without offset/limit, or every page of it if it needs offset/limit) before overwriting it, or use "
             "patch for a targeted edit.")
     from terminal_backends.hosted_scope import hosted_scope
     if not resolved or hosted_scope() is not None or _has_full_write_baseline(resolved, task_id):
@@ -612,7 +612,7 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
         return (
             f"{resolved} already exists and this task has not read it, so its current content "
             "is unknown (a file created or changed by a terminal command, a script or another "
-            "agent counts as unread). Read it in full first (read_file without offset/limit), "
+            "agent counts as unread). Read it in full first (read_file without offset/limit, or every page of it if it needs offset/limit), "
             "or use patch for a targeted edit.")
     return (
         f"{resolved} exists but this task has not seen its full current content "

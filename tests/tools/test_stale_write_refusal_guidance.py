@@ -43,6 +43,7 @@ def test_unread_existing_file_names_the_cause_and_the_full_read(tmp_path):
         assert "has not read it" in error, error
         assert "terminal command" in error, error
         assert "read_file without offset/limit" in error, error
+        assert "every page of it if it needs offset/limit" in error, error
         _assert_recovery_tail(error)
 
         _call("read_file", path, task)
@@ -95,6 +96,7 @@ def test_edit_by_a_script_after_the_read_names_the_disk_change(tmp_path):
         assert "modified since you last read it" in error, error
         assert "terminal command" in error, error
         assert "read_file without offset/limit" in error, error
+        assert "every page of it if it needs offset/limit" in error, error
         _assert_recovery_tail(error)
         assert path.read_text(encoding="utf-8") == "first draft\nscript line\n"
     finally:

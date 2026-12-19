@@ -29,6 +29,7 @@ import time
 
 from tools.file_state import _evict_oldest
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
+from tools.results import get_max_line_length
 
 logger = logging.getLogger("tools.file_tools")
 
@@ -388,8 +389,23 @@ def _backend_page_matches_host(resolved: str, content: str, offset: int, total_l
         if not stat.S_ISREG(os.stat(resolved).st_mode):
             return False
         fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        clamp = 4 * get_max_line_length() + 1
         with os.fdopen(fd, "rb") as stream:
-            for count, raw in enumerate(stream, start=1):
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False
+
+            def _host_lines():
+                while True:
+                    piece = stream.readline(clamp)
+                    if not piece:
+                        return
+                    yield piece
+                    while not piece.endswith(b"\n"):
+                        piece = stream.readline(clamp)
+                        if not piece:
+                            return
+
+            for count, raw in enumerate(_host_lines(), start=1):
                 if not offset <= count < offset + len(shown):
                     continue
                 host = raw.removesuffix(b"\n").decode("utf-8", errors="replace")
