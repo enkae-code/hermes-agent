@@ -12,12 +12,15 @@ file aside. A read still counts only when the lines it returned are the lines on
 
 import json
 import os
+import tracemalloc
 
 import pytest
 
 from tools import terminal_tool
 from terminal_backends.local import LocalEnvironment
 from tools.file_tools import clear_file_ops_cache
+from tools.file_tools_read_tracking import _backend_page_matches_host, _CLAMPED_LINE_MARK
+from tools.results import get_max_line_length
 from tools.registry import registry
 
 pytestmark = pytest.mark.platforms("posix")
@@ -162,3 +165,59 @@ def test_backend_view_that_differs_from_the_host_file_is_not_a_full_read(tmp_pat
     finally:
         clear_file_ops_cache()
         env.cleanup()
+
+
+def test_host_comparison_never_holds_a_long_line_whole(tmp_path):
+    target = tmp_path / "long-line.txt"
+    clamp = 4 * get_max_line_length() + 1
+    target.write_bytes(b"x" * (32 * 1024 * 1024))
+    page = "1|" + "x" * (clamp - 1) + _CLAMPED_LINE_MARK
+    tracemalloc.start()
+    try:
+        assert _backend_page_matches_host(str(target), page, 1, 1, clamped=True)
+        _current, peak = tracemalloc.get_traced_memory()
+        assert peak < 4 * 1024 * 1024, peak
+    finally:
+        tracemalloc.stop()
+
+
+def test_special_file_swapped_in_after_the_stat_is_refused(tmp_path, monkeypatch):
+    import tools.file_tools_read_tracking as tracking
+    target = tmp_path / "swapped.fifo"
+    os.mkfifo(target)
+    real_stat = os.stat
+
+    import stat
+    from types import SimpleNamespace
+
+    def regular_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            return SimpleNamespace(st_mode=stat.S_IFREG | 0o600)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(tracking.os, "stat", regular_stat)
+    assert _backend_page_matches_host(str(target), "", 1, 0) is False
+
+
+@pytest.mark.parametrize("payload", [b"alpha\r\nbeta\r\n", b"alpha\nbeta", b"x" * (4 * get_max_line_length() + 20) + b"\n"])
+def test_whole_read_through_backend_for_line_endings_and_clamped_lines(same_path, payload):
+    root, task = same_path
+    target = root / "line-shapes.txt"
+    target.write_bytes(payload)
+    read = _dispatch("read_file", task, path=str(target))
+    refused_or_written = _write(task, target, "replacement\n")
+    if read.get("truncated_lines"):
+        assert refused_or_written.get("stale_write_blocked"), refused_or_written
+    else:
+        assert not refused_or_written.get("stale_write_blocked") and "error" not in refused_or_written
+
+
+def test_redacted_backend_read_does_not_allow_overwrite(same_path):
+    root, task = same_path
+    target = root / "credential.txt"
+    key = "sk-proj-" + "A1b2C3d4" * 5  # assembled at runtime so no key-shaped literal sits in source
+    target.write_text(f"OPENAI_API_KEY={key}\n", encoding="utf-8")
+    read = _dispatch("read_file", task, path=str(target))
+    assert key not in read["content"] and "«redacted" in read["content"], read
+    refused = _write(task, target, "replacement\n")
+    assert refused.get("stale_write_blocked"), refused
