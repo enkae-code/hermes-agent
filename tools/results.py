@@ -948,14 +948,21 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     return False
 
 
+_PERSISTED_MESSAGE_OPENING = f"{PERSISTED_OUTPUT_TAG}\nThis tool result was too large ("
+
+
+def _is_persisted_message(text: str) -> bool:
+    """Whether ``text`` is a spill message, not a result that only quotes the tag (source, a log)."""
+    return text.startswith(_PERSISTED_MESSAGE_OPENING)
+
+
 def _build_persisted_message(preview: str, has_more: bool, original_size: int,
                              file_path: str) -> str:
     """Build the <persisted-output> replacement block."""
     size_kb = original_size / 1024
     size_str = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
     return (
-        f"{PERSISTED_OUTPUT_TAG}\n"
-        f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
+        f"{_PERSISTED_MESSAGE_OPENING}{original_size:,} characters, {size_str}).\n"
         f"Full output saved to: {file_path}\n"
         "Use the read_file tool with offset and limit to access specific sections of this output.\n"
         "Recovery: page through the saved file with read_file (offset/limit) or "
@@ -1069,7 +1076,7 @@ def _content_text_size(content) -> int:
 def _spill_largest_text_part(parts: list, tool_use_id: str, env, config: BudgetConfig) -> tuple[list, int]:
     """Persist the largest non-persisted text part of a multimodal list; ``(new parts, chars saved)``."""
     texts = [(i, p["text"]) for i, p in enumerate(parts) if isinstance(p, dict) and p.get("type") == "text"
-             and isinstance(p.get("text"), str) and PERSISTED_OUTPUT_TAG not in p["text"]]
+             and isinstance(p.get("text"), str) and not _is_persisted_message(p["text"])]
     if not texts:
         return parts, 0
     idx, text = max(texts, key=lambda t: len(t[1]))
@@ -1089,7 +1096,7 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
                   if isinstance(tool_messages[i].get("content"), list)
-                  or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", "")]
+                  or not _is_persisted_message(tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:
         return tool_messages
     for idx, size in sorted(candidates, key=lambda x: x[1], reverse=True):

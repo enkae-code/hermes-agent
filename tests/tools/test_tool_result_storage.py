@@ -362,6 +362,28 @@ class TestEnforceTurnBudget:
         assert sum(PERSISTED_OUTPUT_TAG in m["content"][0]["text"] for m in msgs) >= 2
         assert all(m["content"][1]["text"] == "scale note" and m["content"][2] == img for m in msgs)
 
+    @pytest.mark.parametrize("multimodal", [False, True])
+    def test_large_result_quoting_the_tag_spills_before_a_small_sibling(self, multimodal):
+        quoting = f"source line: {PERSISTED_OUTPUT_TAG}\n" + "x" * 30_000
+        msgs = [
+            {"role": "tool", "tool_call_id": "big",
+             "content": [{"type": "text", "text": quoting}] if multimodal else quoting},
+            {"role": "tool", "tool_call_id": "small", "content": "small sibling"},
+        ]
+        enforce_turn_budget(msgs, env=None, config=BudgetConfig(turn_budget=10_000))
+        big = msgs[0]["content"][0]["text"] if multimodal else msgs[0]["content"]
+        assert big.startswith(PERSISTED_OUTPUT_TAG) and extract_persisted_path(big)
+        assert msgs[1]["content"] == "small sibling"
+
+    @pytest.mark.parametrize("tail", ["", "\n\nappended note"])
+    @pytest.mark.parametrize("multimodal", [False, True])
+    def test_spill_message_is_not_spilled_again(self, multimodal, tail):
+        spilled = _build_persisted_message("preview", False, 50_000, "/tmp/original.txt") + tail
+        content = [{"type": "text", "text": spilled}] if multimodal else spilled
+        msgs = [{"role": "tool", "tool_call_id": "done", "content": content}]
+        enforce_turn_budget(msgs, env=None, config=BudgetConfig(turn_budget=1))
+        assert msgs[0]["content"] == content
+
 # ── Per-tool threshold integration ────────────────────────────────────
 
 class TestPerToolThresholds:
