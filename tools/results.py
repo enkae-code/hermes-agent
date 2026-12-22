@@ -19,7 +19,7 @@ read_file pagination) are different products and stay separate.
 **Storage.** Tool result persistence -- preserves large outputs instead of truncating. Layers against
 context overflow: (1) per-tool caps inside each tool; (2) ``maybe_persist_tool_result`` —
 output over the tool's threshold is persisted and replaced by a preview + path; canonical home
-is ALWAYS host-side ``$HERMES_HOME/cache/spillover/{id}.txt`` (works for sessions that never
+is ALWAYS host-side ``$HERMES_HOME/cache/spillover/<name from id>.txt`` (works for sessions that never
 ran a terminal), remote backends get the translated in-sandbox path (probed for readability)
 else a copy in the sandbox temp dir; (3) ``enforce_turn_budget``.
 
@@ -1067,22 +1067,23 @@ def _content_text_size(content) -> int:
 
 
 def _names_own_spill(text: str, *result_ids: str) -> bool:
-    """Whether ``text`` carries a spill message written for one of ``result_ids``, so spilling it again could
-    overwrite the original. Matched by the file it names, not by position: the untrusted-data wrapper, joined text
-    parts and JSON all put text in front. A result that only quotes the tag (source, a log) names no such file."""
+    """Whether ``text`` carries a spill message written for one of ``result_ids``, so spilling it again would only
+    save a preview. Matched by the file it names, not by position: the untrusted-data wrapper, joined text parts
+    and JSON all put text in front. A result that only quotes the tag (source, a log) names no such file."""
     return PERSISTED_OUTPUT_TAG in text and any(_safe_result_filename(rid) in text for rid in result_ids)
 
 
-def _spill_largest_text_part(parts: list, tool_use_id: str, env, config: BudgetConfig) -> tuple[list, int]:
+def _spill_largest_text_part(parts: list, tool_use_id: str, budget_id: str, env,
+                             config: BudgetConfig) -> tuple[list, int]:
     """Persist the largest non-persisted text part of a multimodal list; ``(new parts, chars saved)``."""
-    own_ids = [tool_use_id, *(f"{tool_use_id}_part{i}" for i in range(len(parts)))]
+    own_ids = [tool_use_id, *(f"{rid}_part{i}" for rid in (tool_use_id, budget_id) for i in range(len(parts)))]
     texts = [(i, p["text"]) for i, p in enumerate(parts) if isinstance(p, dict) and p.get("type") == "text"
              and isinstance(p.get("text"), str) and not _names_own_spill(p["text"], *own_ids)]
     if not texts:
         return parts, 0
     idx, text = max(texts, key=lambda t: len(t[1]))
     replacement = maybe_persist_tool_result(content=text, tool_name=_BUDGET_TOOL_NAME,
-                                            tool_use_id=f"{tool_use_id}_part{idx}", env=env, config=config, threshold=0)
+                                            tool_use_id=f"{budget_id}_part{idx}", env=env, config=config, threshold=0)
     if replacement == text:
         return parts, 0
     return [*parts[:idx], {**parts[idx], "text": replacement}, *parts[idx + 1:]], len(text) - len(replacement)
@@ -1093,28 +1094,30 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
+    call_ids = [msg.get("tool_call_id", f"budget_{i}") for i, msg in enumerate(tool_messages)]
+    # Own file names: a spill message this layer fails to recognise must never be saved over the original it names.
+    budget_ids = [f"{call_id}_budget{i}" for i, call_id in enumerate(call_ids)]
     sizes = [_content_text_size(msg.get("content", "")) for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
                   if isinstance(tool_messages[i].get("content"), list)
-                  or not _names_own_spill(tool_messages[i].get("content", ""),
-                                          tool_messages[i].get("tool_call_id", f"budget_{i}"))]
+                  or not _names_own_spill(tool_messages[i].get("content", ""), call_ids[i], budget_ids[i])]
     if total_size <= config.turn_budget:
         return tool_messages
     for idx, size in sorted(candidates, key=lambda x: x[1], reverse=True):
         if total_size <= config.turn_budget:
             break
         content = tool_messages[idx]["content"]
-        tool_use_id = tool_messages[idx].get("tool_call_id", f"budget_{idx}")
+        tool_use_id = call_ids[idx]
         if isinstance(content, list):
-            parts, saved = _spill_largest_text_part(content, tool_use_id, env, config)
+            parts, saved = _spill_largest_text_part(content, tool_use_id, budget_ids[idx], env, config)
             if saved:
                 total_size -= saved
                 tool_messages[idx]["content"] = parts
                 logger.info("Budget enforcement: persisted a text part of tool result %s (%d chars)", tool_use_id, saved)
             continue
         replacement = maybe_persist_tool_result(
-            content=content, tool_name=_BUDGET_TOOL_NAME, tool_use_id=tool_use_id,
+            content=content, tool_name=_BUDGET_TOOL_NAME, tool_use_id=budget_ids[idx],
             env=env, config=config, threshold=0)
         if replacement != content:
             total_size += len(replacement) - size

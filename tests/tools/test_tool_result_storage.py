@@ -399,6 +399,60 @@ class TestEnforceTurnBudget:
             with open(extract_persisted_path(text), encoding="utf-8") as fh:
                 assert fh.read() == original
 
+    @pytest.mark.parametrize("tool_name, raw_ids", [
+        ("web_extract", ["call_untrusted_tool_result_1"]),  # the wrapper rewrites this token inside the saved path
+        ("terminal", ["|abc", ""]),  # the message id is normalised to "" after the spill
+        ("terminal", ["same", "same"]),
+    ])
+    def test_budget_never_writes_over_a_saved_original(self, tool_name, raw_ids):
+        from agent.tool_dispatch_helpers import make_tool_result_message
+        config = BudgetConfig(turn_budget=1)
+        saved, messages = {}, []
+        for n, raw_id in enumerate(raw_ids):
+            original = f"result {n} " * 20_000
+            spilled = maybe_persist_tool_result(original, tool_name, raw_id, config=config, threshold=1)
+            saved[extract_persisted_path(spilled)] = original  # equal ids: the later save already won
+            messages.append(make_tool_result_message(tool_name, spilled, raw_id))
+        enforce_turn_budget(messages, env=None, config=config)
+        for path, original in saved.items():
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == original
+
+    def test_budget_spill_of_a_small_part_keeps_a_later_parts_original(self):
+        from agent.tool_executor import _persist_multimodal_text_parts
+        config = BudgetConfig(default_result_size=10_000, turn_budget=1)
+        texts = ["A" * 30_000, "small b", "C" * 30_000]
+        envelope = {"_multimodal": True, "content": [{"type": "text", "text": text} for text in texts]}
+        parts = _persist_multimodal_text_parts(envelope, "terminal", "mm", None, config)["content"]
+        paths = [extract_persisted_path(parts[i]["text"]) for i in (0, 2)]
+        enforce_turn_budget([{"role": "tool", "tool_call_id": "mm", "content": parts}], env=None, config=config)
+        for path, original in zip(paths, (texts[0], texts[2])):
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == original
+
+    def test_results_sharing_an_id_are_saved_separately(self):
+        messages = [{"role": "tool", "tool_call_id": "same", "content": char * 30_000} for char in "ab"]
+        enforce_turn_budget(messages, env=None, config=BudgetConfig(turn_budget=1))
+        for message, char in zip(messages, "ab"):
+            with open(extract_persisted_path(message["content"]), encoding="utf-8") as fh:
+                assert fh.read() == char * 30_000
+
+    @pytest.mark.parametrize("multimodal", [False, True])
+    def test_enforcing_twice_changes_nothing_more(self, multimodal):
+        text = "x" * 30_000
+        message = {"role": "tool", "tool_call_id": "c", "content": [{"type": "text", "text": text}] if multimodal else text}
+        config = BudgetConfig(turn_budget=1)
+        enforce_turn_budget([message], env=None, config=config)
+        once = message["content"]
+        assert once != text
+        enforce_turn_budget([message], env=None, config=config)
+        assert message["content"] == once
+
+    def test_result_naming_its_own_file_without_the_tag_is_spilled(self):
+        message = {"role": "tool", "tool_call_id": "call_1", "content": "see call_1.txt\n" + "x" * 30_000}
+        enforce_turn_budget([message], env=None, config=BudgetConfig(turn_budget=1))
+        assert extract_persisted_path(message["content"])
+
 # ── Per-tool threshold integration ────────────────────────────────────
 
 class TestPerToolThresholds:
@@ -840,7 +894,8 @@ class TestMcpEnvelopeSpillover:
         enforce_turn_budget(msgs, env=None, config=BudgetConfig(turn_budget=10_000))
 
         assert PERSISTED_OUTPUT_TAG in msgs[0]["content"]
-        assert (get_spillover_dir() / "tc_budget_mcp.txt").read_text(encoding="utf-8") == markdown
+        with open(extract_persisted_path(msgs[0]["content"]), encoding="utf-8") as fh:
+            assert fh.read() == markdown
 
     def test_failing_build_tail_rides_the_preview(self):
         """The reporter's test scenario on #126532: a failing build's error line sits at the
