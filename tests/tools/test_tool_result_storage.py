@@ -363,8 +363,8 @@ class TestEnforceTurnBudget:
         assert all(m["content"][1]["text"] == "scale note" and m["content"][2] == img for m in msgs)
 
     @pytest.mark.parametrize("multimodal", [False, True])
-    def test_large_result_quoting_the_tag_spills_before_a_small_sibling(self, multimodal):
-        quoting = f"source line: {PERSISTED_OUTPUT_TAG}\n" + "x" * 30_000
+    def test_large_result_quoting_another_spill_is_spilled_before_a_small_sibling(self, multimodal):
+        quoting = _build_persisted_message("old", False, 50_000, "/tmp/another_call.txt") + "x" * 30_000
         msgs = [
             {"role": "tool", "tool_call_id": "big",
              "content": [{"type": "text", "text": quoting}] if multimodal else quoting},
@@ -372,17 +372,32 @@ class TestEnforceTurnBudget:
         ]
         enforce_turn_budget(msgs, env=None, config=BudgetConfig(turn_budget=10_000))
         big = msgs[0]["content"][0]["text"] if multimodal else msgs[0]["content"]
-        assert big.startswith(PERSISTED_OUTPUT_TAG) and extract_persisted_path(big)
+        with open(extract_persisted_path(big), encoding="utf-8") as fh:
+            assert fh.read() == quoting
         assert msgs[1]["content"] == "small sibling"
 
-    @pytest.mark.parametrize("tail", ["", "\n\nappended note"])
-    @pytest.mark.parametrize("multimodal", [False, True])
-    def test_spill_message_is_not_spilled_again(self, multimodal, tail):
-        spilled = _build_persisted_message("preview", False, 50_000, "/tmp/original.txt") + tail
-        content = [{"type": "text", "text": spilled}] if multimodal else spilled
-        msgs = [{"role": "tool", "tool_call_id": "done", "content": content}]
-        enforce_turn_budget(msgs, env=None, config=BudgetConfig(turn_budget=1))
-        assert msgs[0]["content"] == content
+    @pytest.mark.parametrize("call_id", ["call_1", "call:1/" + "a" * 200])
+    @pytest.mark.parametrize("tool_name", ["terminal", "web_extract", "mcp_srv_tool"])
+    @pytest.mark.parametrize("shape", ["plain", "parts", "joined", "json"])
+    def test_spilled_result_keeps_its_original_file(self, shape, tool_name, call_id):
+        """Spill, build the message the way the executor does, then enforce: the file still holds the original."""
+        from agent.tool_dispatch_helpers import make_tool_result_message
+        config = BudgetConfig(turn_budget=1)
+        originals = {call_id: "first " * 30_000, f"{call_id}_part1": "second " * 30_000}
+        spilled = [maybe_persist_tool_result(text, tool_name, rid, config=config) for rid, text in originals.items()]
+        content = {
+            "plain": spilled[0] + "\n\nappended note",
+            "parts": [{"type": "text", "text": text} for text in spilled],
+            "joined": "\n".join(["caption", *spilled]),
+            "json": json.dumps({"error": "no image input", "text_summary": spilled[0]}),
+        }[shape]
+        message = make_tool_result_message(tool_name, content, call_id)
+        before = message["content"]
+        enforce_turn_budget([message], env=None, config=config)
+        assert message["content"] == before
+        for text, original in zip(spilled, originals.values()):
+            with open(extract_persisted_path(text), encoding="utf-8") as fh:
+                assert fh.read() == original
 
 # ── Per-tool threshold integration ────────────────────────────────────
 
