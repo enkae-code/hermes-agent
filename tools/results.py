@@ -1096,7 +1096,8 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     text characters and spills its largest text part; its images stay inline."""
     call_ids = [msg.get("tool_call_id", f"budget_{i}") for i, msg in enumerate(tool_messages)]
     # Own file names: a spill message this layer fails to recognise must never be saved over the original it names.
-    budget_ids = [f"{call_id}_budget{i}" for i, call_id in enumerate(call_ids)]
+    # The "|" forces a hashed name; call ids are cut at "|", so an ordinary one cannot spell a budget name.
+    budget_ids = [f"{call_id}|budget{i}" for i, call_id in enumerate(call_ids)]
     sizes = [_content_text_size(msg.get("content", "")) for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)

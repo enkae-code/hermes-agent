@@ -418,6 +418,17 @@ class TestEnforceTurnBudget:
             with open(path, encoding="utf-8") as fh:
                 assert fh.read() == original
 
+    def test_call_id_shaped_like_a_budget_name_keeps_its_original(self):
+        config = BudgetConfig(turn_budget=1)
+        original = "b" * 60_000
+        spilled = maybe_persist_tool_result(original, "terminal", "x_budget0", config=config, threshold=1)
+        messages = [{"role": "tool", "tool_call_id": "x", "content": "a" * 60_000},
+                    {"role": "tool", "tool_call_id": "x_budget0", "content": spilled}]
+        enforce_turn_budget(messages, env=None, config=config)
+        assert extract_persisted_path(messages[0]["content"])
+        with open(extract_persisted_path(spilled), encoding="utf-8") as fh:
+            assert fh.read() == original
+
     def test_budget_spill_of_a_small_part_keeps_a_later_parts_original(self):
         from agent.tool_executor import _persist_multimodal_text_parts
         config = BudgetConfig(default_result_size=10_000, turn_budget=1)
