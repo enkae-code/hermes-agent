@@ -519,7 +519,7 @@ class TestEnforceTurnBudget:
     @pytest.mark.parametrize("grown", ["hint", "joined"])
     def test_a_saved_message_that_grew_large_is_left_alone(self, grown, multimodal):
         """A directory hint can add 32k characters, and flattened parts can join many saved messages. Saving that again
-        would hide the original's path from the retention sweep and its outcome from is_unfinished_tool_result."""
+        would hide the original's path from the retention sweep and its outcome from is_interrupted_tool_result."""
         spilled = [maybe_persist_tool_result("x" * 60_000, "terminal", f"call_{n}", threshold=1) for n in range(20)]
         text = spilled[0] + "\n\n" + "hint " * 6_000 if grown == "hint" else "caption " * 500 + "\n".join(spilled)
         content = [{"type": "text", "text": text}] if multimodal else text
