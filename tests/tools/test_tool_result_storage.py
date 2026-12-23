@@ -363,8 +363,8 @@ class TestEnforceTurnBudget:
         assert all(m["content"][1]["text"] == "scale note" and m["content"][2] == img for m in msgs)
 
     @pytest.mark.parametrize("multimodal", [False, True])
-    def test_large_result_quoting_another_spill_is_spilled_before_a_small_sibling(self, multimodal):
-        quoting = _build_persisted_message("old", False, 50_000, "/tmp/another_call.txt") + "x" * 30_000
+    def test_large_result_quoting_the_tag_is_spilled_before_a_small_sibling(self, multimodal):
+        quoting = f'TAG = "{PERSISTED_OUTPUT_TAG}"\n{PERSISTED_OUTPUT_TAG}\n' + "x" * 30_000
         msgs = [
             {"role": "tool", "tool_call_id": "big",
              "content": [{"type": "text", "text": quoting}] if multimodal else quoting},
@@ -418,17 +418,6 @@ class TestEnforceTurnBudget:
             with open(path, encoding="utf-8") as fh:
                 assert fh.read() == original
 
-    def test_call_id_shaped_like_a_budget_name_keeps_its_original(self):
-        config = BudgetConfig(turn_budget=1)
-        original = "b" * 60_000
-        spilled = maybe_persist_tool_result(original, "terminal", "x_budget0", config=config, threshold=1)
-        messages = [{"role": "tool", "tool_call_id": "x", "content": "a" * 60_000},
-                    {"role": "tool", "tool_call_id": "x_budget0", "content": spilled}]
-        enforce_turn_budget(messages, env=None, config=config)
-        assert extract_persisted_path(messages[0]["content"])
-        with open(extract_persisted_path(spilled), encoding="utf-8") as fh:
-            assert fh.read() == original
-
     def test_budget_spill_of_a_small_part_keeps_a_later_parts_original(self):
         from agent.tool_executor import _persist_multimodal_text_parts
         config = BudgetConfig(default_result_size=10_000, turn_budget=1)
@@ -448,6 +437,39 @@ class TestEnforceTurnBudget:
             with open(extract_persisted_path(message["content"]), encoding="utf-8") as fh:
                 assert fh.read() == char * 30_000
 
+    @pytest.mark.parametrize("ids", [{"tool_call_id": "same"}, {"tool_call_id": None}, {}])
+    @pytest.mark.parametrize("multimodal", [False, True])
+    def test_enforcing_a_slice_again_keeps_every_original(self, multimodal, ids):
+        config = BudgetConfig(turn_budget=1)
+        texts = [char * 30_000 for char in "abc"]
+        messages = [{"role": "tool", **ids, "content": [{"type": "text", "text": t}] if multimodal else t} for t in texts]
+        enforce_turn_budget(messages, env=None, config=config)
+        once = [message["content"] for message in messages]
+        for start in range(3):
+            enforce_turn_budget(messages[start:], env=None, config=config)
+        assert [message["content"] for message in messages] == once
+        for content, text in zip(once, texts):
+            with open(extract_persisted_path(content[0]["text"] if multimodal else content), encoding="utf-8") as fh:
+                assert fh.read() == text
+
+    def test_a_later_turn_reusing_a_call_id_keeps_the_earlier_original(self):
+        paths = []
+        for char in "ab":
+            message = {"role": "tool", "tool_call_id": "same", "content": char * 30_000}
+            enforce_turn_budget([message], env=None, config=BudgetConfig(turn_budget=1))
+            paths.append(extract_persisted_path(message["content"]))
+        for path, char in zip(paths, "ab"):
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == char * 30_000
+
+    @pytest.mark.parametrize("content", [{PERSISTED_OUTPUT_TAG: 1}, {"a": 1}, None])
+    def test_content_that_is_not_text_does_not_stop_a_large_sibling(self, content):
+        messages = [{"role": "tool", "tool_call_id": "odd", "content": content},
+                    {"role": "tool", "tool_call_id": "big", "content": "x" * 30_000}]
+        enforce_turn_budget(messages, env=None, config=BudgetConfig(turn_budget=0))
+        assert messages[0]["content"] == content
+        assert extract_persisted_path(messages[1]["content"])
+
     @pytest.mark.parametrize("multimodal", [False, True])
     def test_enforcing_twice_changes_nothing_more(self, multimodal):
         text = "x" * 30_000
@@ -455,14 +477,109 @@ class TestEnforceTurnBudget:
         config = BudgetConfig(turn_budget=1)
         enforce_turn_budget([message], env=None, config=config)
         once = message["content"]
-        assert once != text
+        path = extract_persisted_path(once[0]["text"] if multimodal else once)
+        files = sorted(get_spillover_dir().iterdir())
+        with open(path, encoding="utf-8") as fh:
+            assert fh.read() == text
         enforce_turn_budget([message], env=None, config=config)
         assert message["content"] == once
+        assert sorted(get_spillover_dir().iterdir()) == files
 
-    def test_result_naming_its_own_file_without_the_tag_is_spilled(self):
-        message = {"role": "tool", "tool_call_id": "call_1", "content": "see call_1.txt\n" + "x" * 30_000}
+    @pytest.mark.parametrize("shape", ["plain", "parts", "json", "json in json", "json u000a", "json u000A in json",
+                                       "crlf", "crlf json", "crlf json in json", "crlf json u000d", "crlf six json deep"])
+    @pytest.mark.parametrize("saved_as", ["call_B", "call_B_observed_0123", "renamed"])
+    def test_a_saved_message_is_left_alone_whatever_name_it_was_saved_under(self, saved_as, shape):
+        """The executor saves a rebuilt row under an id of its own."""
+        config = BudgetConfig(turn_budget=1)
+        text = maybe_persist_tool_result("x" * 60_000, "terminal", saved_as, config=config, threshold=1)
+        crlf = six_deep = text.replace("\n", "\r\n")
+        for _ in range(6):
+            six_deep = json.dumps({"r": six_deep})
+        content = {"plain": text, "crlf": crlf, "crlf six json deep": six_deep, "crlf json": json.dumps({"text_summary": crlf}),
+                   "crlf json in json": json.dumps({"result": json.dumps({"text_summary": crlf})}),
+                   "crlf json u000d": json.dumps({"text_summary": crlf}).replace("\\r\\n", "\\u000d\\u000a"),
+                   "parts": [{"type": "text", "text": text}], "json": json.dumps({"text_summary": text}),
+                   "json in json": json.dumps({"result": json.dumps({"text_summary": text})}),
+                   "json u000a": json.dumps({"text_summary": text}).replace("\\n", "\\u000a"),
+                   "json u000A in json": json.dumps({"result": json.dumps({"text_summary": text}).replace("\\n", "\\u000A")})}[shape]
+        message = {"role": "tool", "tool_call_id": "call_B", "content": content}
+        files = sorted(get_spillover_dir().iterdir())
+        enforce_turn_budget([message], env=None, config=config)
+        assert message["content"] == content
+        assert sorted(get_spillover_dir().iterdir()) == files
+
+    def test_header_words_far_from_the_tag_do_not_make_a_saved_message(self):
+        text = PERSISTED_OUTPUT_TAG + "." * 81 + "This tool result was too large (" + "x" * 30_000
+        message = {"role": "tool", "tool_call_id": "c", "content": text}
+        enforce_turn_budget([message], env=None, config=BudgetConfig(turn_budget=1))
+        with open(extract_persisted_path(message["content"]), encoding="utf-8") as fh:
+            assert fh.read() == text
+
+    @pytest.mark.parametrize("multimodal", [False, True])
+    @pytest.mark.parametrize("grown", ["hint", "joined"])
+    def test_a_saved_message_that_grew_large_is_left_alone(self, grown, multimodal):
+        """A directory hint can add 32k characters, and flattened parts can join many saved messages. Saving that again
+        would hide the original's path from the retention sweep and its outcome from is_unfinished_tool_result."""
+        spilled = [maybe_persist_tool_result("x" * 60_000, "terminal", f"call_{n}", threshold=1) for n in range(20)]
+        text = spilled[0] + "\n\n" + "hint " * 6_000 if grown == "hint" else "caption " * 500 + "\n".join(spilled)
+        content = [{"type": "text", "text": text}] if multimodal else text
+        message = {"role": "tool", "tool_call_id": "call_0", "content": content}
+        files = sorted(get_spillover_dir().iterdir())
+        enforce_turn_budget([message], env=None, config=BudgetConfig(turn_budget=1))
+        assert message["content"] == content
+        assert sorted(get_spillover_dir().iterdir()) == files
+
+    @pytest.mark.parametrize("multimodal", [False, True])
+    def test_a_failed_save_of_equal_text_leaves_the_earlier_file_whole(self, multimodal):
+        from tools import results
+        text, config = "x" * 30_000, BudgetConfig(turn_budget=1)
+        first, second = ({"role": "tool", "tool_call_id": "same", "content": [{"type": "text", "text": text}] if multimodal else text}
+                         for _ in range(2))
+        enforce_turn_budget([first], env=None, config=config)
+        real_stat = os.stat
+
+        def failing_stat(path, *args, **kwargs):
+            if str(path).endswith(".txt"):
+                raise OSError("disk error after the write")
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(results.os, "stat", failing_stat):
+            enforce_turn_budget([second], env=None, config=config)
+        kept, failed = (m["content"][0]["text"] if multimodal else m["content"] for m in (first, second))
+        assert extract_persisted_path(failed) is None
+        with open(extract_persisted_path(kept), encoding="utf-8") as fh:
+            assert fh.read() == text
+        assert len(list(get_spillover_dir().iterdir())) == 2  # the failed save went to a file of its own
+
+    def test_a_malformed_call_id_is_saved(self):
+        message = {"role": "tool", "tool_call_id": "call_\ud800", "content": "x" * 30_000}
         enforce_turn_budget([message], env=None, config=BudgetConfig(turn_budget=1))
         assert extract_persisted_path(message["content"])
+
+    def test_small_turn_with_structured_content_is_left_alone(self):
+        messages = [{"role": "tool", "tool_call_id": "a", "content": {"a": 1}}]
+        assert enforce_turn_budget(messages, env=None, config=BudgetConfig()) == [
+            {"role": "tool", "tool_call_id": "a", "content": {"a": 1}}]
+
+    @pytest.mark.parametrize("call_id", ["call_1", "call:1/" + "a" * 200])
+    @pytest.mark.parametrize("shape", ["joined", "json"])
+    def test_later_part_reference_survives_flattening_when_the_first_save_failed(self, shape, call_id):
+        """The first part's write fails (inline preview, no file), so the flattened text names only ``_part1``."""
+        from agent.tool_dispatch_helpers import make_tool_result_message
+        from agent.tool_executor import _persist_multimodal_text_parts
+        from tools import results
+        config = BudgetConfig(default_result_size=10_000, turn_budget=1)
+        envelope = {"_multimodal": True, "content": [{"type": "text", "text": char * 30_000} for char in "ab"]}
+        real_write, failures = results._write_to_spillover, [None]
+        with patch.object(results, "_write_to_spillover",
+                          lambda *args, **kw: failures.pop() if failures else real_write(*args, **kw)):
+            parts = _persist_multimodal_text_parts(envelope, "terminal", call_id, None, config)["content"]
+        first, later = (part["text"] for part in parts)
+        assert extract_persisted_path(first) is None and extract_persisted_path(later)
+        content = f"{first}\n{later}" if shape == "joined" else json.dumps({"text_summary": f"{first}\n{later}"})
+        message = make_tool_result_message("terminal", content, call_id)
+        enforce_turn_budget([message], env=None, config=config)
+        assert message["content"] == content
 
 # ── Per-tool threshold integration ────────────────────────────────────
 
