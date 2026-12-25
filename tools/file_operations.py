@@ -273,10 +273,10 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         if cmd == "rg":
             return self._resolve_command(cmd) is not None
         if cmd not in self._command_cache:
-            result = self._exec(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'")
-            if result.cwd_error:  # the probe never ran: no verdict to cache
+            answer = self._exec(f"command -v {cmd} >/dev/null 2>&1 && echo yes || echo no").stdout.strip()
+            if answer not in ("yes", "no"):  # bad cwd, timeout, stop or failed launch: no verdict to cache
                 return False
-            self._command_cache[cmd] = result.stdout.strip() == 'yes'
+            self._command_cache[cmd] = answer == "yes"
         return self._command_cache[cmd]
 
     def _cat(self, path: str) -> ExecuteResult:

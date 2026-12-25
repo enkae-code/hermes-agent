@@ -328,6 +328,31 @@ class TestShellFileOpsHelpers:
         assert "12|" not in result
 
 
+class TestHasCommandCache:
+    @pytest.mark.parametrize("no_answer", [
+        {"output": "[Command timed out after 5s]", "returncode": 124, "hermes_timed_out": True},
+        {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True},
+        {"output": "Failed to connect to bus", "returncode": 1},
+        {"output": "", "returncode": 1},
+    ], ids=["timeout", "interrupt", "launcher-failed", "silent"])
+    def test_probe_without_an_answer_is_asked_again(self, mock_env, no_answer):
+        mock_env.execute.side_effect = [no_answer, {"output": "yes\n", "returncode": 0}]
+        ops = ShellFileOperations(mock_env)
+        assert ops._has_command("grep") is False
+        assert ops._has_command("grep") is True
+
+    @pytest.mark.parametrize("command, found", [("sh", True), ("no_such_tool_xyz", False)])
+    def test_a_real_answer_is_asked_once(self, mock_env, command, found):
+        def run(script, **kwargs):
+            proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8", check=False)
+            return {"output": proc.stdout, "returncode": proc.returncode}
+
+        mock_env.execute.side_effect = run
+        ops = ShellFileOperations(mock_env)
+        assert [ops._has_command(command), ops._has_command(command)] == [found, found]
+        assert mock_env.execute.call_count == 1
+
+
 class TestSearchPathValidation:
     """Test that search() returns an error for non-existent paths."""
 
