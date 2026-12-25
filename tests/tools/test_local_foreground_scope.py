@@ -107,7 +107,10 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     # Own cgroup, but no background-worker cap: a big foreground build must not be OOM-killed.
     assert not any(p.startswith("MemoryMax=") for p in properties)
     # `--unit` takes the bare name; the recorded unit is what a kill path stops.
-    assert proc._hermes_scope_unit == f"{argv[argv.index('--unit') + 1]}.scope"
+    description = next((argv[index + 1] for index, option in enumerate(argv[:-1]) if option == "--description"), None)
+    assert description == argv[argv.index("--unit") + 1]
+    assert description == proc._hermes_scope_unit.removesuffix(".scope")
+    assert "true" not in argv[:argv.index("--")]
     # The availability probe derives the user-bus variables, so the spawn must carry them
     # too or a system-level unit would fail where the probe succeeded.
     assert kwargs["env"]["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1/bus"

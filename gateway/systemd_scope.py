@@ -100,7 +100,7 @@ def _worker_memory_max_bytes() -> int:
 
 
 def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: bool = True) -> list[str]:
-    """``systemd-run --user --scope`` argv shared by the probe and real spawns.
+    """``systemd-run --user --scope`` argv; a fixed description keeps commands out of the journal.
     ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
     No ``OOMPolicy=``: transient scopes reject it on systemd <253 (#102486).
     ``--expand-environment=no`` keeps the command byte-identical (#132385).
@@ -108,7 +108,7 @@ def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: boo
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
     limit = ["--property", f"MemoryMax={_worker_memory_max_bytes()}"] if memory_max else []
     return [
-        binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
+        binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--description", unit_name, "--collect",
         "--property", "MemoryAccounting=yes", *limit,
         "--", *argv,
     ]
