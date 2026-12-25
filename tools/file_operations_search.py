@@ -606,7 +606,8 @@ class SearchMixin:
         else:
             error = ("Exact modification-time order requires ripgrep 14 or newer; "
                      "upgrade ripgrep or use order='discovery'.")
-        self._rg_modified_capability[executable] = error
+        if result.exit_code == 0:  # a timeout, stop or failed launch says nothing about the version
+            self._rg_modified_capability[executable] = error
         return error
 
     # --- native rg transport (local POSIX) --------------------------------------

@@ -329,12 +329,21 @@ class TestShellFileOpsHelpers:
 
 
 class TestHasCommandCache:
-    @pytest.mark.parametrize("no_answer", [
+    no_answers = pytest.mark.parametrize("no_answer", [
         {"output": "[Command timed out after 5s]", "returncode": 124, "hermes_timed_out": True},
         {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True},
         {"output": "Failed to connect to bus", "returncode": 1},
         {"output": "", "returncode": 1},
     ], ids=["timeout", "interrupt", "launcher-failed", "silent"])
+
+    @no_answers
+    def test_ripgrep_version_without_an_answer_is_asked_again(self, mock_env, no_answer):
+        mock_env.execute.side_effect = [no_answer, {"output": "ripgrep 14.1.0\n", "returncode": 0}]
+        ops = ShellFileOperations(mock_env)
+        assert "ripgrep 14" in ops._modified_rg_capability_error("rg")
+        assert ops._modified_rg_capability_error("rg") is None
+
+    @no_answers
     def test_probe_without_an_answer_is_asked_again(self, mock_env, no_answer):
         mock_env.execute.side_effect = [no_answer, {"output": "yes\n", "returncode": 0}]
         ops = ShellFileOperations(mock_env)
