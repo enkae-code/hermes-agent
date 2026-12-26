@@ -465,7 +465,7 @@ def _stop_systemd_unit(unit_name: str, *, no_block: bool = False, leave_after: O
         if leave_after is not None:
             stop = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                env=systemd_user_bus_env(), start_new_session=True,
+                env=systemd_user_bus_env(),
             )
             return stop.wait(timeout=leave_after) in (0, 5)  # 5: not loaded, so already gone
         result = subprocess.run(

@@ -11,6 +11,7 @@ from __future__ import annotations
 import fnmatch
 import glob
 import os
+import shlex
 import shutil
 import subprocess
 import threading
@@ -181,7 +182,8 @@ def test_a_hung_scope_stop_does_not_hold_up_the_kill(monkeypatch, tmp_path, requ
     """A user manager that hangs must not delay a timed-out command's answer; the stop goes on alone.
     It needs no thread, and a kill still returns when no process can start either."""
     systemctl, stopped, release = tmp_path / "systemctl", tmp_path / "stopped", tmp_path / "release"
-    systemctl.write_text(f'#!/bin/sh\nwhile [ ! -e {release} ]; do sleep 0.05; done\necho "$@" >> {stopped}\n')
+    wait_for, log = shlex.quote(str(release)), shlex.quote(str(stopped))
+    systemctl.write_text(f'#!/bin/sh\nwhile [ ! -e {wait_for} ]; do sleep 0.05; done\necho "$@" >> {log}\n')
     systemctl.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
 
