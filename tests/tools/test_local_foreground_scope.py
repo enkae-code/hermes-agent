@@ -13,6 +13,8 @@ import glob
 import os
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import cast
 
@@ -21,6 +23,7 @@ import pytest
 from gateway import systemd_scope
 from terminal_backends import process_registry
 from terminal_backends import local as local_env
+from terminal_backends.environment import _EXECUTE_WAIT_BOUND_GRACE_S
 
 # systemd transient scopes only exist on Linux (the code is gated on that host fact).
 pytestmark = pytest.mark.platforms("linux")
@@ -172,6 +175,31 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
     assert fnmatch.fnmatchcase(f"hermes-fg-{os.getpid()}-0123abcd.scope", glob)
     assert not fnmatch.fnmatchcase("hermes-fg-1-0123abcd.scope", glob)  # another gateway's
     assert kw == {"no_block": True}  # enqueued: shutdown never waits out the stop job
+
+
+def test_a_hung_scope_stop_does_not_hold_up_the_kill(monkeypatch):
+    """A user manager that hangs must not delay a timed-out command's answer; the stop goes on alone."""
+    release, stopped = threading.Event(), threading.Event()
+
+    def hung_stop(unit, **kw):
+        release.wait(10)
+        stopped.set()
+        return True
+
+    monkeypatch.setattr(local_env, "_kill_process_group_posix", lambda proc: None)
+    monkeypatch.setattr(systemd_scope, "_stop_systemd_unit", hung_stop)
+    monkeypatch.setattr(local_env.LocalEnvironment, "init_session", lambda self: None)
+    env = local_env.LocalEnvironment()
+    proc = _FakeProc(pid=4245)
+    proc._hermes_scope_unit = "hermes-fg-4245-1.scope"
+
+    start = time.monotonic()
+    env._kill_process(proc)
+    # Sooner than the backstop of execute(), so the wait loop still returns the partial output.
+    assert time.monotonic() - start < _EXECUTE_WAIT_BOUND_GRACE_S
+    assert not stopped.is_set()
+    release.set()
+    assert stopped.wait(5)
 
 
 @pytest.fixture
