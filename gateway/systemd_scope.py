@@ -438,7 +438,7 @@ def list_systemd_user_scope_units(pattern: str) -> list[str]:
     return units
 
 
-def _stop_systemd_unit(unit_name: str, *, no_block: bool = False) -> bool:
+def _stop_systemd_unit(unit_name: str, *, no_block: bool = False, leave_after: Optional[float] = None) -> bool:
     """Stop a transient systemd user scope by unit name.
     Reaps the *entire* cgroup — catching double-forked descendants reparented to init
     inside the scope that survive a plain PID signal (SIGTERM all, SIGKILL after
@@ -449,6 +449,10 @@ def _stop_systemd_unit(unit_name: str, *, no_block: bool = False) -> bool:
     --no-block``), for shutdown and restart paths that must not spend the unit's
     ``TimeoutStopSec`` on an escapee that ignores SIGTERM.
 
+    ``leave_after`` waits at most that many seconds and then leaves ``systemctl`` to finish by
+    itself (False), for callers that must answer while the user manager hangs. It needs no
+    thread, so it also works when none can start.
+
     See #70716.
     """
     import shutil
@@ -456,9 +460,16 @@ def _stop_systemd_unit(unit_name: str, *, no_block: bool = False) -> bool:
     binary = shutil.which("systemctl")
     if binary is None:
         return False
+    command = [binary, "--user", *(("--no-block",) if no_block else ()), "stop", unit_name]
     try:
+        if leave_after is not None:
+            stop = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=systemd_user_bus_env(), start_new_session=True,
+            )
+            return stop.wait(timeout=leave_after) in (0, 5)  # 5: not loaded, so already gone
         result = subprocess.run(
-            [binary, "--user", *(("--no-block",) if no_block else ()), "stop", unit_name],
+            command,
             capture_output=True,
             timeout=15,
             stdin=subprocess.DEVNULL,

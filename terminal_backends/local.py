@@ -18,7 +18,6 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent.deadline import run_bounded_sync
 from hermes_constants import get_process_hermes_home
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -1561,8 +1560,7 @@ class LocalEnvironment(BaseEnvironment):
             if unit:
                 # The stop can take 15 s when the user manager hangs or a descendant ignores SIGTERM.
                 # Wait less than execute()'s 2 s grace, so a timeout is answered in time; it goes on alone.
-                stop = run_bounded_sync(lambda: systemd_scope._stop_systemd_unit(unit), 1.0, label="scope stop")
-                if not (stop.timed_out or stop.value):
+                if not systemd_scope._stop_systemd_unit(unit, leave_after=1.0):
                     logger.debug(
                         "foreground scope %s could not be reaped; the unit may "
                         "outlive the command (its cgroup still holds survivors)", unit)

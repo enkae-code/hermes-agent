@@ -177,29 +177,41 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
     assert kw == {"no_block": True}  # enqueued: shutdown never waits out the stop job
 
 
-def test_a_hung_scope_stop_does_not_hold_up_the_kill(monkeypatch):
-    """A user manager that hangs must not delay a timed-out command's answer; the stop goes on alone."""
-    release, stopped = threading.Event(), threading.Event()
+def test_a_hung_scope_stop_does_not_hold_up_the_kill(monkeypatch, tmp_path, request):
+    """A user manager that hangs must not delay a timed-out command's answer; the stop goes on alone.
+    It needs no thread, and a kill still returns when no process can start either."""
+    systemctl, stopped, release = tmp_path / "systemctl", tmp_path / "stopped", tmp_path / "release"
+    systemctl.write_text(f'#!/bin/sh\nwhile [ ! -e {release} ]; do sleep 0.05; done\necho "$@" >> {stopped}\n')
+    systemctl.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
 
-    def hung_stop(unit, **kw):
-        release.wait(10)
-        stopped.set()
-        return True
+    def cannot_start(*_args, **_kwargs):
+        raise RuntimeError("can't start new thread")
 
     monkeypatch.setattr(local_env, "_kill_process_group_posix", lambda proc: None)
-    monkeypatch.setattr(systemd_scope, "_stop_systemd_unit", hung_stop)
     monkeypatch.setattr(local_env.LocalEnvironment, "init_session", lambda self: None)
     env = local_env.LocalEnvironment()
     proc = _FakeProc(pid=4245)
-    proc._hermes_scope_unit = "hermes-fg-4245-1.scope"
+    proc._hermes_scope_unit = unit = "hermes-fg-4245-1.scope"
+    request.node.live_system_guard_owned_units = {unit}  # only the stand-in systemctl gets it
 
-    start = time.monotonic()
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(threading.Thread, "start", cannot_start)
+            start = time.monotonic()
+            env._kill_process(proc)
+            # Sooner than the backstop of execute(), so the wait loop still returns the partial output.
+            assert time.monotonic() - start < _EXECUTE_WAIT_BOUND_GRACE_S
+        assert not stopped.exists()
+    finally:
+        release.touch()
+    deadline = time.monotonic() + 5
+    while not stopped.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert stopped.read_text() == f"--user stop {unit}\n"
+
+    monkeypatch.setattr(subprocess, "Popen", cannot_start)
     env._kill_process(proc)
-    # Sooner than the backstop of execute(), so the wait loop still returns the partial output.
-    assert time.monotonic() - start < _EXECUTE_WAIT_BOUND_GRACE_S
-    assert not stopped.is_set()
-    release.set()
-    assert stopped.wait(5)
 
 
 @pytest.fixture
